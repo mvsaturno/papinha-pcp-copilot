@@ -35,3 +35,7 @@
 
 5. Tabela de-para de códigos de cor
    **Default**: matching por artigo+quantidade com aviso de divergência de cor.
+
+6. Férias coletivas e paradas programadas (calendário da fábrica)
+   **Estado**: `config/calendario.yaml` possui parada de exemplo de 2026-12-21 a 2027-01-04 marcada como "PLACEHOLDER - substituir" aguardando confirmação das datas oficiais de férias coletivas 2026/27 e paradas pela Papinha Baby.
+
