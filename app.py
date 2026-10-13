@@ -13,11 +13,16 @@ from datetime import date
 from pathlib import Path
 from typing import Optional
 
+import queue
+import uuid
 import uvicorn
 import yaml
 from fastapi import FastAPI, File, UploadFile, Form, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+
+from llm.agente import transmitir_turno_chat, executar_turno_chat, MODELO_PADRAO
+from llm.persistencia_chat import obter_historico, limpar_historico, obter_relatorio_uso
 
 # ── Imports internos ────────────────────────────────────────────────────────
 from parsers.validacao import identificar_tipo, Identificacao
@@ -470,6 +475,125 @@ async def api_admin_save_calendario(request: Request):
         return JSONResponse(content={"ok": True, "mensagem": "Calendário atualizado com sucesso."})
     except Exception as exc:
         return JSONResponse(status_code=400, content={"ok": False, "mensagem": f"Erro ao salvar calendário: {exc}"})
+
+
+# ── Rotas do Copiloto Conversacional (Chat com IA) ──────────────────────────
+_CHAT_STREAM_QUEUES: dict[str, queue.Queue] = {}
+
+
+@app.get("/chat", response_class=HTMLResponse)
+async def chat_page(request: Request):
+    """Serve a interface do copiloto conversacional."""
+    chat_html = BASE_DIR / "ui" / "chat.html"
+    if chat_html.exists():
+        return HTMLResponse(content=chat_html.read_text(encoding="utf-8"))
+    index_html = BASE_DIR / "ui" / "index.html"
+    return HTMLResponse(content=index_html.read_text(encoding="utf-8"))
+
+
+@app.post("/chat/mensagem")
+async def chat_enviar_mensagem(request: Request):
+    """
+    Inicia o processamento de um turno de mensagem com o Copiloto via streaming SSE.
+    Retorna o stream_id para ser consumido via GET /chat/stream/{stream_id}.
+    """
+    user = obter_usuario_logado(request)
+    username = user.get("username", "analista") if user else "analista"
+
+    try:
+        dados = await request.json()
+    except Exception:
+        dados = {}
+
+    mensagem = str(dados.get("mensagem", "")).strip()
+    session_id = str(dados.get("session_id", "")).strip() or "sessao_padrao"
+    modelo = dados.get("modelo") or MODELO_PADRAO
+
+    if not mensagem:
+        return JSONResponse(status_code=400, content={"ok": False, "erro": "Mensagem não informada."})
+
+    stream_id = str(uuid.uuid4())
+    q = queue.Queue()
+    _CHAT_STREAM_QUEUES[stream_id] = q
+
+    def _trabalhador():
+        try:
+            for evento in transmitir_turno_chat(
+                session_id=session_id,
+                mensagem_usuario=mensagem,
+                usuario=username,
+                modelo=modelo,
+            ):
+                q.put(evento)
+        except Exception as exc:
+            q.put({"tipo": "erro", "erro": str(exc)})
+        finally:
+            q.put({"tipo": "done"})
+
+    threading.Thread(target=_trabalhador, daemon=True).start()
+    return JSONResponse(content={"ok": True, "stream_id": stream_id, "session_id": session_id})
+
+
+@app.get("/chat/stream/{stream_id}")
+async def chat_stream_endpoint(stream_id: str):
+    """Endpoint de Server-Sent Events (SSE) que transmite a resposta do Copiloto em tempo real."""
+    q = _CHAT_STREAM_QUEUES.get(stream_id)
+    if not q:
+        return JSONResponse(status_code=404, content={"ok": False, "erro": "Stream não encontrado ou já finalizado."})
+
+    def _event_generator():
+        try:
+            while True:
+                try:
+                    evento = q.get(timeout=95.0)
+                except queue.Empty:
+                    yield "event: erro\ndata: {\"tipo\":\"erro\",\"erro\":\"Tempo limite excedido aguardando resposta do modelo.\"}\n\n"
+                    break
+
+                if evento.get("tipo") == "done":
+                    break
+
+                tipo = evento.get("tipo", "message")
+                payload = json.dumps(evento, ensure_ascii=False)
+                yield f"event: {tipo}\ndata: {payload}\n\n"
+        finally:
+            _CHAT_STREAM_QUEUES.pop(stream_id, None)
+
+    return StreamingResponse(
+        _event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.get("/chat/historico")
+async def chat_obter_historico(request: Request, session_id: str = "sessao_padrao"):
+    """Retorna o histórico das últimas 40 mensagens de uma sessão."""
+    historico = obter_historico(session_id)
+    return JSONResponse(content={"ok": True, "session_id": session_id, "mensagens": historico})
+
+
+@app.post("/chat/limpar")
+async def chat_limpar_historico(request: Request):
+    """Limpa o histórico de uma sessão."""
+    try:
+        dados = await request.json()
+    except Exception:
+        dados = {}
+    session_id = str(dados.get("session_id", "")).strip() or "sessao_padrao"
+    limpar_historico(session_id)
+    return JSONResponse(content={"ok": True, "mensagem": "Histórico limpo com sucesso."})
+
+
+@app.get("/api/admin/chat-uso")
+async def api_admin_chat_uso(request: Request):
+    """Retorna os dados consolidados de consumo de tokens e custos diários do Copiloto."""
+    uso = obter_relatorio_uso()
+    return JSONResponse(content={"ok": True, "uso": uso})
 
 
 # ── Endpoint de demonstração com fixtures locais ─────────────────────────────
