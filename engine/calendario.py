@@ -216,3 +216,9 @@ def contar_dias_uteis(d_ini: date, d_fim: date, setor: Optional[str] = None) -> 
 
 def obter_paradas_no_intervalo(d_ini: date, d_fim: date, setor: Optional[str] = None) -> list[Parada]:
     return carregar_calendario().obter_paradas_no_intervalo(d_ini, d_fim, setor=setor)
+
+
+def obter_feriados_no_intervalo(d_ini: date, d_fim: date) -> list[tuple[date, str]]:
+    """Retorna lista de tuplas (data, descricao) para feriados entre d_ini e d_fim."""
+    cal = carregar_calendario()
+    return [(d, desc) for d, desc in sorted(cal.feriados.items()) if d_ini <= d <= d_fim]
