@@ -26,8 +26,16 @@ from parsers.comum import (
     quarta_da_semana,
 )
 from engine.calendario import obter_paradas_no_intervalo
-from api.fluxo_adapter import FluxoAdapter
-from api.setor_adapter import normalizar_nome_setor, gerar_sugestao
+from engine.sugestoes import normalizar_nome_setor, gerar_sugestao
+
+# Hook opcional para resolução de fluxo sem import direto de api
+_RESOLVEDOR_FLUXO = None
+
+
+def registrar_resolvedor_fluxo(resolver_fn):
+    """Registra uma função resolvedora externa (ex: via carregador) para evitar imports de api."""
+    global _RESOLVEDOR_FLUXO
+    _RESOLVEDOR_FLUXO = resolver_fn
 
 
 def montar_cronograma(
@@ -61,23 +69,20 @@ def montar_cronograma(
             elif isinstance(v, (int, float)):
                 lts_informados_norm[k_norm] = (int(v), int(v))
 
-    # 2. Obter partes e códigos de fluxo via API ParteProdutoLista / Fluxo
-    fluxo_adapter = FluxoAdapter()
-    partes_produto = []
-    if getattr(linha, "codigo", None):
-        try:
-            partes_produto = fluxo_adapter.buscar_todas_partes_produto(linha.codigo)
-        except Exception:
-            pass
-
+    # 2. Obter partes e códigos de fluxo (injetados na linha ou via hook)
+    partes_produto = getattr(linha, "partes_produto", None) or []
     fluxo_inferido = getattr(linha, "fluxo_id", None)
-    if not fluxo_inferido and partes_produto:
-        fluxo_inferido = fluxo_adapter.buscar_fluxo_do_produto(linha.codigo)
+    fases_dinamicas = getattr(linha, "fases_dinamicas", None)
 
-    fases_dinamicas = None
-    if fluxo_inferido:
+    if (not partes_produto or not fases_dinamicas) and getattr(linha, "codigo", None) and _RESOLVEDOR_FLUXO:
         try:
-            fases_dinamicas = fluxo_adapter.buscar_fases(fluxo_inferido)
+            res_partes, res_fluxo, res_fases = _RESOLVEDOR_FLUXO(linha.codigo)
+            if not partes_produto and res_partes:
+                partes_produto = res_partes
+            if not fluxo_inferido and res_fluxo:
+                fluxo_inferido = res_fluxo
+            if not fases_dinamicas and res_fases:
+                fases_dinamicas = res_fases
         except Exception:
             pass
 

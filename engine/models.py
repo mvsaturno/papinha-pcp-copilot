@@ -263,6 +263,7 @@ class ResultadoAnalise:
     avisos_leitura: list[str] = field(default_factory=list)
     erros_entrada: list[dict] = field(default_factory=list)  # [{campo, mensagem}]
     pedidos: list[CardPedido] = field(default_factory=list)
+    diff: Optional[dict] = None
 
 
 # ──────────────────────────────────────────────

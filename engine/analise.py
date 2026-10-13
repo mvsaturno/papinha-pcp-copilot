@@ -19,9 +19,10 @@ from engine.models import (
     Pedido,
     ResultadoAnalise,
     PendenciaLeadTime,
+    JanelaProducao,
 )
 from engine.matching import casar_com_mrp
-from engine.cronograma import montar_cronograma, ajustar_cronograma_backward
+from engine.cronograma import montar_cronograma, montar_janela_producao, ajustar_cronograma_backward
 from engine.insumos import avaliar_insumos
 from engine.capacidade import alertas_globais_capacidade, verificar_capacidade_pedido
 from parsers.comum import (
@@ -105,13 +106,15 @@ def _analisar_linha(
 
     # 2. Cronograma draft — se a OF já foi emitida no Excia, inicia na data real da OF
     data_inicio_cronograma = dt_emissao_of if (of_emitida and dt_emissao_of) else hoje
-    cronograma_res = montar_cronograma(linha, match, data_inicio_cronograma, cfg, lead_times_informados)
+    janela_res = montar_janela_producao(linha, match, data_inicio_cronograma, cfg, lead_times_informados)
 
-    if isinstance(cronograma_res, PendenciaLeadTime):
+    if isinstance(janela_res, PendenciaLeadTime):
         cronograma = None
-        pendencia_lead_time = cronograma_res
+        janela_producao = None
+        pendencia_lead_time = janela_res
     else:
-        cronograma = cronograma_res
+        janela_producao = janela_res
+        cronograma = janela_res.cenario_pessimista
         pendencia_lead_time = None
 
     # 3. Avaliação de insumos (usa cronograma para determinar bloqueante se houver)
@@ -131,17 +134,25 @@ def _analisar_linha(
     analise_cap = verificar_capacidade_pedido(qtd_of, semana_alvo, semana_minima, cap, cfg)
 
     # 5.5 Ajustar cronograma para backward scheduling (se cronograma foi gerado)
-    if cronograma:
+    if cronograma and janela_producao:
         if of_emitida and semana_of:
             # No Excia, o cronograma da OF é ancorado na semana gravada na ordem (término na quarta-feira)
             fim_producao = quarta_da_semana(semana_of)
-            cronograma = ajustar_cronograma_backward(cronograma, fim_producao)
+            janela_producao.cenario_otimista = ajustar_cronograma_backward(janela_producao.cenario_otimista, fim_producao)
+            janela_producao.cenario_pessimista = ajustar_cronograma_backward(janela_producao.cenario_pessimista, fim_producao)
+            janela_producao.semana_w = janela_producao.cenario_otimista.semana_fim_aass
+            janela_producao.semana_z = janela_producao.cenario_pessimista.semana_fim_aass
+            cronograma = janela_producao.cenario_pessimista
             semana_minima = cronograma.semana_fim_aass
         else:
             estrategia = cfg["geral"].get("estrategia_cronograma", "jit")
             if estrategia == "jit" and analise_cap.semana_sugerida is not None:
                 fim_producao = sexta_da_semana(analise_cap.semana_sugerida)
-                cronograma = ajustar_cronograma_backward(cronograma, fim_producao)
+                janela_producao.cenario_otimista = ajustar_cronograma_backward(janela_producao.cenario_otimista, fim_producao)
+                janela_producao.cenario_pessimista = ajustar_cronograma_backward(janela_producao.cenario_pessimista, fim_producao)
+                janela_producao.semana_w = janela_producao.cenario_otimista.semana_fim_aass
+                janela_producao.semana_z = janela_producao.cenario_pessimista.semana_fim_aass
+                cronograma = janela_producao.cenario_pessimista
                 if analise_cap.cabe_no_alvo and cronograma.inicio_mais_tarde and cronograma.inicio_mais_tarde >= hoje:
                     semana_minima = min(semana_minima, analise_cap.semana_sugerida)
 
@@ -159,6 +170,17 @@ def _analisar_linha(
             pedido, linha, match, cronograma, insumos_avaliados, analise_cap,
             semana_alvo, semana_minima, qtd_of, cap, cfg
         )
+        # Regra de veredito para janela de produção (semana_w != semana_z) conforme seção 3.1 do Roadmap
+        if janela_producao and janela_producao.semana_w != janela_producao.semana_z:
+            if janela_producao.semana_w <= semana_alvo and janela_producao.semana_z > semana_alvo:
+                veredito = "AMARELO"
+                atraso = semanas_entre(semana_alvo, janela_producao.semana_z)
+                motivos.append(
+                    f"Viável se os lead times reais ficarem perto do mínimo informado (semana {janela_producao.semana_w}); "
+                    f"no pior cenário estoura a semana alvo em {atraso} semana(s) (semana {janela_producao.semana_z}) — acompanhar de perto."
+                )
+                sugestao = f"Acompanhar os lead times de perto para garantir entrega na semana {janela_producao.semana_w}."
+
 
 
     # Se a OF já foi emitida no Excia, adicionar aviso contextual positivo de rastreamento
@@ -246,6 +268,7 @@ def _analisar_linha(
         avisos_flags=flags,
         dados_brutos=dados_brutos,
         pendencia_lead_time=pendencia_lead_time,
+        janela_producao=janela_producao,
         lead_time_sugerido_nao_confirmado=tem_lt_sugerido,
     )
 

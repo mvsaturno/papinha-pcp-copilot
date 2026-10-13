@@ -9,8 +9,8 @@ from datetime import date, timedelta
 from typing import Optional
 
 from engine.models import MatchInsumo, Cronograma
+from engine.sugestoes import normalizar_nome_setor
 from parsers.comum import avancar_dias_uteis_excia
-from api.setor_adapter import normalizar_nome_setor
 
 
 # Status possíveis
