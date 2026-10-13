@@ -308,6 +308,9 @@
     <button id="tab-btn-calendario" onclick="alternarAbaAdmin('calendario')" class="btn btn-secondary" style="padding:8px 16px">
       📅 Calendário &amp; Paradas
     </button>
+    <button id="tab-btn-chat-uso" onclick="alternarAbaAdmin('chat-uso')" class="btn btn-secondary" style="padding:8px 16px">
+      🤖 Uso e Custos IA
+    </button>
   </div>
 
   <!-- CONTEÚDO: USUÁRIOS -->
@@ -420,6 +423,60 @@
           <tr>
             <td colspan="5" style="text-align:center; padding:30px; color:var(--text-muted)">
               Carregando paradas...
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- CONTEÚDO: USO E CUSTOS IA -->
+  <div id="tab-content-chat-uso" style="display:none">
+    <!-- Estatísticas de Uso IA -->
+    <div class="stats-row">
+      <div class="stat-card">
+        <div class="lbl">Mensagens Processadas</div>
+        <div id="stat-chat-msgs" class="val">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="lbl">Tokens de Entrada</div>
+        <div id="stat-chat-in" class="val">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="lbl">Tokens de Saída</div>
+        <div id="stat-chat-out" class="val">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="lbl">Custo Total Estimado (USD)</div>
+        <div id="stat-chat-custo" class="val" style="color:var(--accent)">$0.00</div>
+      </div>
+    </div>
+
+    <!-- Tabela de Consumo Diário -->
+    <div class="card-table">
+      <div class="table-header">
+        <h2>🤖 Consumo Diário do Copiloto Conversacional</h2>
+        <button onclick="carregarChatUso()" class="btn btn-secondary btn-sm">
+          🔄 Atualizar Dados
+        </button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Data</th>
+            <th>Usuário</th>
+            <th>Modelo</th>
+            <th style="text-align:right">Mensagens</th>
+            <th style="text-align:right">Tokens In</th>
+            <th style="text-align:right">Tokens Out</th>
+            <th style="text-align:right">Cache Read</th>
+            <th style="text-align:right">Custo Est. (USD)</th>
+          </tr>
+        </thead>
+        <tbody id="chat-uso-tbody">
+          <tr>
+            <td colspan="8" style="text-align:center; padding:30px; color:var(--text-muted)">
+              Carregando métricas de uso...
             </td>
           </tr>
         </tbody>
@@ -735,21 +792,79 @@ let dadosCalendario = { feriados: [], paradas: [] };
 function alternarAbaAdmin(aba) {
   const btnUsers = document.getElementById('tab-btn-users');
   const btnCal = document.getElementById('tab-btn-calendario');
+  const btnChat = document.getElementById('tab-btn-chat-uso');
   const viewUsers = document.getElementById('tab-content-users');
   const viewCal = document.getElementById('tab-content-calendario');
+  const viewChat = document.getElementById('tab-content-chat-uso');
+
+  btnUsers.className = 'btn btn-secondary';
+  btnCal.className = 'btn btn-secondary';
+  btnChat.className = 'btn btn-secondary';
+  viewUsers.style.display = 'none';
+  viewCal.style.display = 'none';
+  viewChat.style.display = 'none';
 
   if (aba === 'users') {
     btnUsers.className = 'btn btn-primary';
-    btnCal.className = 'btn btn-secondary';
     viewUsers.style.display = 'block';
-    viewCal.style.display = 'none';
-  } else {
-    btnUsers.className = 'btn btn-secondary';
+  } else if (aba === 'calendario') {
     btnCal.className = 'btn btn-primary';
-    viewUsers.style.display = 'none';
     viewCal.style.display = 'block';
     carregarCalendario();
+  } else if (aba === 'chat-uso') {
+    btnChat.className = 'btn btn-primary';
+    viewChat.style.display = 'block';
+    carregarChatUso();
   }
+}
+
+async function carregarChatUso() {
+  try {
+    const res = await fetch('/api/admin/chat-uso');
+    const data = await res.json();
+    if (data.ok) {
+      renderizarChatUso(data.uso || []);
+    }
+  } catch (err) {
+    mostrarToast('❌ Erro ao carregar métricas de uso IA');
+  }
+}
+
+function renderizarChatUso(linhas) {
+  let totalMsgs = 0;
+  let totalIn = 0;
+  let totalOut = 0;
+  let totalCusto = 0.0;
+
+  const tbody = document.getElementById('chat-uso-tbody');
+  if (linhas.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--text-muted)">Nenhum registro de uso do Copiloto ainda.</td></tr>';
+  } else {
+    tbody.innerHTML = linhas.map(r => {
+      totalMsgs += r.total_mensagens || 0;
+      totalIn += r.tokens_entrada || 0;
+      totalOut += r.tokens_saida || 0;
+      totalCusto += r.custo_estimado || 0.0;
+
+      return `
+        <tr>
+          <td><b>${r.data}</b></td>
+          <td>${r.usuario}</td>
+          <td><code>${r.modelo}</code></td>
+          <td style="text-align:right">${(r.total_mensagens || 0).toLocaleString('pt-BR')}</td>
+          <td style="text-align:right">${(r.tokens_entrada || 0).toLocaleString('pt-BR')}</td>
+          <td style="text-align:right">${(r.tokens_saida || 0).toLocaleString('pt-BR')}</td>
+          <td style="text-align:right">${(r.tokens_cache_leitura || 0).toLocaleString('pt-BR')}</td>
+          <td style="text-align:right; font-weight:700; color:#93c5fd">$${(r.custo_estimado || 0).toFixed(4)}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  document.getElementById('stat-chat-msgs').textContent = totalMsgs.toLocaleString('pt-BR');
+  document.getElementById('stat-chat-in').textContent = totalIn.toLocaleString('pt-BR');
+  document.getElementById('stat-chat-out').textContent = totalOut.toLocaleString('pt-BR');
+  document.getElementById('stat-chat-custo').textContent = '$' + totalCusto.toFixed(4);
 }
 
 async function carregarCalendario() {

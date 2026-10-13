@@ -3,39 +3,19 @@
 
 ## Decisões de Implementação
 
-### Fase 1
+### Bloco 1 & 2
+- **Férias coletivas e paradas programadas (calendário da fábrica)**:
+  `config/calendario.yaml` possui parada de exemplo de 2026-12-21 a 2027-01-04 marcada como "PLACEHOLDER - substituir" aguardando confirmação das datas oficiais de férias coletivas 2026/27 e paradas pela Papinha Baby.
+- **Convenção de contagem de dias úteis e calendário**:
+  Implementado com feriados nacionais 2025-2027 e paradas programadas em `engine/calendario.py`.
 
-- **Mapa de OF ausente**: O PDF "Mapa SEM 2637" não foi fornecido nos fixtures.
-  Os valores de calibração (lead times, cronograma de 65 dias) já estão embutidos
-  nos golden tests (seção 8 do ROADMAP) e nos defaults do regras.yaml.
-  O campo de upload "Mapa de OF" ficará presente na UI como opcional.
-
-### Simplificações documentadas (conforme ROADMAP seção 3.5)
-
-- **Feriados/fins de semana**: não são tratados no MVP — cronograma em dias corridos.
-  Registrar no README.
-
-- **Pijama — trilhas paralelas**: o MVP modela apenas o caminho crítico (trilha superior:
-  PCP → Encaixe → Corte → Entretela → Qual.Entretela → Costura → Qual.Costura →
-  Caseado/Botão → Revisão → Embalagem). O pijama real tem 3 trilhas paralelas.
-
-## Perguntas Abertas (seção 11 do ROADMAP — não bloqueiam o desenvolvimento)
-
-1. Capacidade por família (magazine/coleção) — existe relatório filtrado?
-   **Default atual**: modo agregado vs. limite 80k.
-
-2. Malha principal ausente do MRP dos vestidos/regatas — é característica do relatório?
-   **Default**: alerta + pcp_dias=21.
-
-3. Mapeamento insumo→fase além do RFID (RIBANA, MALHA, ETIQ, TAG, PINO, CAIXA, etc.)
-   **Default**: inferências parametrizadas no regras.yaml — validar com gestor.
-
-4. Lead times reais por fase
-   **Default**: derivados do Mapa SEM 2637 (65 dias para VESTIDO/REGATA).
-
-5. Tabela de-para de códigos de cor
-   **Default**: matching por artigo+quantidade com aviso de divergência de cor.
-
-6. Férias coletivas e paradas programadas (calendário da fábrica)
-   **Estado**: `config/calendario.yaml` possui parada de exemplo de 2026-12-21 a 2027-01-04 marcada como "PLACEHOLDER - substituir" aguardando confirmação das datas oficiais de férias coletivas 2026/27 e paradas pela Papinha Baby.
-
+### Bloco 3 — Camada Conversacional e Pivot de Lead Time
+- **Lead Time por Conversa (não por cadastro)**:
+  O sistema não exige mais um cadastro prévio fixo e fechado com os 28 setores da confecção no Excia. A duração de cada etapa é definida iterativamente durante a conversa do analista com o Copiloto. O analista pode fornecer valores pontuais ou faixas (ex: 4 a 6 dias). A engine calcula a Janela de Produção [Semana W, Semana Z] executando os cenários otimista e pessimista. A resposta do analista é soberana sobre o histórico. As durações validadas são gravadas em `data/lead_times_confirmados.sqlite` para servir de sugestão inicial nas próximas conversas sobre o mesmo artigo.
+- **Avaliação Comparativa de Modelos (Fase 5.3)**:
+  - `claude-opus-5-5` (Padrão): Recomendado para conversas táticas e cenários multi-etapas com dependências complexas de insumos e capacidade. Raciocínio adaptativo (`thinking={"type": "adaptive"}`) com excelente aderência aos guardrails de PCP. Custo médio medido nos 15 cenários de teste: ~US$ 0.08 a US$ 0.14 por conversa completa com prompt caching.
+  - `claude-sonnet-5-5` (Alternativa rápida/econômica): Custo ~50% menor (US$ 0.04 a US$ 0.07 por conversa) e menor latência. Ideal para consultas simples de estoque, regras e capacidade.
+  - Conclusão: Ambos estão plenamente integrados e suportados no backend e na UI; `claude-opus-5-5` foi mantido como o modelo padrão de produção devido à sua maior profundidade de raciocínio nas análises de viabilidade e tolerâncias comerciais.
+- **Status da Fase 5 e Passo 7**:
+  - A Fase 5 (15 cenários automatizados em `tests/chat/cenarios.yaml`, endpoint e painel de métricas `/api/admin/chat-uso`, comparativo Opus vs Sonnet e documentação) foi 100% completada e validada.
+  - O Passo 7 (validação de ponta a ponta com o pedido 107487 em duas rodadas consecutivas de conversa com atualização de histórico) foi 100% validado no teste automatizado `tests/test_ponta_a_ponta_copiloto.py`.

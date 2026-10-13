@@ -1,59 +1,76 @@
 # Papinha PCP Copilot
 
-O **Papinha PCP Copilot** é um assistente tático desenvolvido para o setor de Planejamento e Controle de Produção (PCP).
-Seu objetivo é conciliar arquivos em PDF extraídos diretamente dos relatórios legados do ERP, transformando-os em dados acionáveis que garantem entregas pontuais e zero acúmulo de estoque desnecessário.
+O **Papinha PCP Copilot** é um assistente tático inteligente para o setor de Planejamento e Controle de Produção (PCP) da **Papinha Baby**.
+Ele conecta a inteligência conversacional avançada da IA a uma *engine* determinística em Python rigorosamente parametrizada, garantindo entregas pontuais, transparência total e zero improviso.
 
-## Recursos Principais
+---
 
-### 1. Motor Just-in-Time (Backward Scheduling)
-Para evitar que a fábrica produza com muita antecedência (o que gera gargalos de armazenamento e ociosidade precoce), a *engine* calcula as datas de trás para frente ("Backward Scheduling").
-- **Semana Alvo**: Determinada como `Entrega do Cliente - 2 semanas`.
-- O cronograma deduz a duração das fases (Corte, Costura, etc.) a partir da data final, gerando a data de **Início Mais Tarde Possível**.
-- **Janela de Autonomia**: O PCP possui flexibilidade de até **3 semanas** antes da Semana Alvo para iniciar a produção de forma autônoma. Iniciar antes dessa janela exige alçada superior.
+## 🤖 Camada Conversacional (Copiloto com IA — Bloco 3)
 
-### 2. Leitura de PDFs Ultra-Precisa (Bucketing)
-O ERP gera relatórios de MRP onde as colunas não possuem divisões tabulares e frequentemente os números grandes se aglutinam (ex: `11.460,00052.955,000`).
-- O Copilot utiliza um **parser por bucketing espacial de caracteres**.
-- Os caracteres são distribuídos em baldes (*buckets*) que mapeiam milimetricamente as coordenadas de cada coluna, garantindo extração 100% fiel ao layout do PDF.
-- A reconciliação inclui cálculos automáticos de *Saldo = Estoque + Compra + ... - Consumo*.
+O Copiloto agora opera em modo conversacional interativo via interface web (`/chat` ou aba na tela principal) e Server-Sent Events (SSE) em tempo real.
 
-### 3. Divergências de Cor e Setup
-O sistema avalia os parâmetros de engenharia do *Pedido* vs as alocações da *Engenharia (MRP)*.
-- O motor infere "Possível Conjunto/2 peças" quando os consumos são duplicados.
-- Divergências de codificação de cor levantam flags amigáveis: `⚠️ Cor Divergente`.
+### Princípios Não Negociáveis: O Que a IA Faz e NÃO Faz
+1. **A IA NUNCA calcula datas, prazos, capacidades ou vereditos de cabeça**: Todos os cálculos são executados exclusivamente pelas funções determinísticas da engine Python (`montar_cronograma`, `consultar_capacidade`, etc.).
+2. **A IA NUNCA assume lead times em silêncio**: Para cada etapa do fluxo do artigo, se não houver confirmação, o agente apresenta o histórico/sugestão e pergunta ao analista.
+3. **A resposta do analista é SEMPRE soberana**: Valores informados na conversa têm prioridade absoluta sobre históricos ou cadastros legados e nunca são contestados.
+4. **Somente leitura no ERP Excia**: Nenhuma ferramenta ou ação executa POST, PATCH ou DELETE na API do ERP.
+5. **Rastreabilidade total**: Todo número exibido na tela possui rastreabilidade visível no expansor *"Como cheguei nisso"*, com ferramentas, argumentos e tempos de execução.
 
-## Arquitetura e Como Rodar
+---
 
-O projeto é servido utilizando Flask.
+## ⚙️ Configuração da Chave Anthropic e Modelos
 
-### Instalação
+Adicione sua chave de API da Anthropic ao arquivo `.env` na raiz do projeto:
 
+```ini
+EXCIA_BASE_URL=http://vpn.papinhababy.com.br:2211
+EXCIA_TOKEN=SEU_TOKEN_AQUI
+ANTHROPIC_API_KEY=sk-ant-api03-sua-chave-aqui
+```
+
+### Modelos Disponíveis e Custos Estimados
+
+O Copiloto suporta dois modelos da família Claude 5.5:
+
+| Modelo | Papel Recomendado | Custo por 1M Tokens (In / Out / Cache Read) | Custo Estimado por Conversa (~5 turnos)* |
+|---|---|---|---|
+| **`claude-opus-5-5`** *(Padrão)* | Raciocínio tático profundo em cenários complexos de múltiplos gargalos | US$ 4.00 / US$ 20.00 / US$ 0.40 | **US$ 0.08 a US$ 0.14** |
+| **`claude-sonnet-5-5`** *(Econômico)* | Consultas diretas, alta velocidade e operações diárias estruturadas | US$ 2.00 / US$ 10.00 / US$ 0.20 | **US$ 0.04 a US$ 0.07** |
+
+*\* Com prompt caching efêmero ativado (`cache_control`), a partir do 2º turno mais de 80% dos tokens de entrada são lidos do cache com 90% de desconto.*
+
+Você pode alternar dinamicamente entre os modelos pelo seletor no topo da tela do chat ou acompanhar o consumo diário consolidado na aba **"Uso e Custos IA"** do Painel Administrativo (`/admin`).
+
+---
+
+## 🚀 Como Rodar o Sistema
+
+### 1. Instalação de Dependências
 ```bash
 python -m venv venv
 venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-### Executar Localmente
-
+### 2. Executar a Aplicação Localmente
 ```bash
 python app.py
 ```
-A UI estará disponível em `http://localhost:5000`.
+Acesse no navegador:
+- **Interface Principal (Análise + Copiloto)**: `http://localhost:8000`
+- **Copiloto Conversacional Direto**: `http://localhost:8000/chat`
+- **Painel Administrativo & Gestão de Custos**: `http://localhost:8000/admin`
 
-### Rodar a Suíte de Testes
-O projeto possui +60 *Golden Tests* para garantir que o parser lide corretamente com formatações obscuras, PDFs de ERP e cálculo seguro de datas reversas.
-
+### 3. Rodar a Suíte de Testes Automatizados
+O projeto conta com mais de 135 testes automatizados (unitários, golden tests, isolamento de imports AST e cenários ponta a ponta):
 ```bash
-python -m pytest tests/
+python -m pytest tests/ -q
 ```
 
-## Visão de Futuro (V2 via API)
-
-Na **Fase 2 (V2)**, o Copilot deixará de ser apenas uma interface de upload de PDFs (Jinja/HTML) para se conectar de forma profunda com o banco de dados via API.
-- **Microserviço Autônomo**: A lógica consolidada nas pastas `engine/` e `parsers/` será empacotada em uma API RESTful corporativa.
-- **Webhook de Eventos ERP**: Quando um novo Pedido for faturado no ERP, um webhook enviará um JSON limpo (substituindo o parser de PDF) diretamente para o Copilot.
-- **Retroalimentação de PCP**: As sugestões e vereditos de alocação de semana e divergência (ex: alerta de Cores e Janela de Autonomia excedida) retornarão automaticamente via endpoint para atualizar os status diretamente no painel interno do ERP.
-
 ---
-*Desenvolvido sob arquitetura escalável (Python, PDFPlumber, Flask, Engine Tática).*
+
+## 📅 Recursos da Engine Determinística
+- **Janela de Produção [Semana W, Semana Z]**: Cálculo simultâneo dos cenários otimista (dias mínimos) e pessimista (dias máximos), refletindo a incerteza real do chão de fábrica.
+- **Motor Just-in-Time (Backward Scheduling)**: Programação reversa a partir da data de entrega acordada com o cliente.
+- **Persistência Leve de Confirmações**: Armazenamento SQLite (`data/lead_times_confirmados.sqlite`) com histórico de durações confirmadas pelo analista por artigo e setor.
+- **Calendário Fabril Inteligente**: Feriados nacionais e paradas programadas/férias coletivas (`config/calendario.yaml`).

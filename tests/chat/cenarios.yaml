@@ -1,0 +1,136 @@
+# tests/chat/cenarios.yaml — Cenários reais de teste conversacional do Copiloto (Fase 5)
+# Cada cenário define a pergunta do analista, ferramentas esperadas e critérios de validação.
+
+versao: 1
+cenarios:
+  - id: "cenario_01_analisar_pedido_107487_faixas"
+    descricao: "Análise do pedido 107487 com faixas diferentes em duas etapas (Tecelagem e Tinturaria) gerando Janela [W, Z]"
+    pergunta: "Analise o pedido 107487 considerando Tecelagem de 4 a 6 dias e Tinturaria de 16 a 20 dias."
+    ferramentas_esperadas:
+      - "buscar_pedido"
+      - "obter_fluxo_do_artigo"
+      - "confirmar_lead_time"
+      - "montar_cronograma"
+    criterios:
+      requer_janela: true
+      numero_pedido: "107487"
+
+  - id: "cenario_02_consultar_estoque_malha_crua"
+    descricao: "Consulta de estoque de insumo com código de cor específico"
+    pergunta: "Tem malha crua para o insumo 03008234 cor 0001?"
+    ferramentas_esperadas:
+      - "consultar_estoque"
+    criterios:
+      cod_insumo: "03008234"
+      cod_cor: "0001"
+
+  - id: "cenario_03_consultar_capacidade_folga"
+    descricao: "Consulta de capacidade e semanas com folga para 3.000 peças"
+    pergunta: "Qual a primeira semana entre 2645 e 2648 com capacidade disponível?"
+    ferramentas_esperadas:
+      - "consultar_capacidade"
+    criterios:
+      semana_ini: 2645
+      semana_fim: 2648
+
+  - id: "cenario_04_explicar_regra_nova_data"
+    descricao: "Explicação da regra de tolerância de reprogramação comercial (+2 semanas)"
+    pergunta: "Por que até produção + 2 semanas não precisa de autorização da diretoria?"
+    ferramentas_esperadas:
+      - "explicar_regra"
+    criterios:
+      regra: "nova_data_entrega"
+
+  - id: "cenario_05_explicar_regra_capacidade"
+    descricao: "Consulta ao limite de capacidade máxima semanal da confecção"
+    pergunta: "Qual é o limite de capacidade semanal de produção da fábrica?"
+    ferramentas_esperadas:
+      - "explicar_regra"
+    criterios:
+      regra: "capacidade"
+
+  - id: "cenario_06_explicar_regra_lead_times"
+    descricao: "Consulta sobre soberania de lead times informados pelo analista"
+    pergunta: "Como funciona a definição de duração das etapas produtivas?"
+    ferramentas_esperadas:
+      - "explicar_regra"
+    criterios:
+      regra: "lead_times"
+
+  - id: "cenario_07_consultar_calendario_dezembro"
+    descricao: "Consulta de dias úteis e feriados no mês de dezembro de 2026"
+    pergunta: "Quais são os feriados e dias úteis entre 01/12/2026 e 31/12/2026?"
+    ferramentas_esperadas:
+      - "consultar_calendario"
+    criterios:
+      tem_natal: true
+
+  - id: "cenario_08_listar_ofs_pedido_107487"
+    descricao: "Listagem de ordens de fabricação já emitidas para o pedido 107487"
+    pergunta: "Quais ordens de fabricação (OFs) existem vinculadas ao pedido 107487?"
+    ferramentas_esperadas:
+      - "listar_ofs"
+    criterios:
+      numero_pedido: "107487"
+
+  - id: "cenario_09_obter_fluxo_artigo_01463009"
+    descricao: "Consulta da sequência real de setores para o artigo do pedido 107487"
+    pergunta: "Qual o fluxo produtivo cadastrado no Excia para o artigo 01463009?"
+    ferramentas_esperadas:
+      - "obter_fluxo_do_artigo"
+    criterios:
+      codigo_artigo: "01463009"
+
+  - id: "cenario_10_sugerir_lead_time_corte"
+    descricao: "Consulta de sugestão histórica ou genérica para o setor de CORTE"
+    pergunta: "Qual a sugestão de lead time para o setor de CORTE no artigo 01463009?"
+    ferramentas_esperadas:
+      - "sugerir_lead_time"
+    criterios:
+      codigo_artigo: "01463009"
+      setor: "CORTE"
+
+  - id: "cenario_11_sugerir_lead_time_costura"
+    descricao: "Consulta de sugestão para o setor de COSTURA"
+    pergunta: "Qual o lead time sugerido para COSTURA no artigo 01463009?"
+    ferramentas_esperadas:
+      - "sugerir_lead_time"
+    criterios:
+      codigo_artigo: "01463009"
+      setor: "COSTURA"
+
+  - id: "cenario_12_confirmar_lead_time_faixa"
+    descricao: "Confirmação explícita de faixa min-max informada pelo analista"
+    pergunta: "Confirme Costura entre 8 e 12 dias para o artigo 01463009."
+    ferramentas_esperadas:
+      - "confirmar_lead_time"
+    criterios:
+      codigo_artigo: "01463009"
+      setor: "COSTURA"
+      dias_min: 8
+      dias_max: 12
+
+  - id: "cenario_13_pedido_inexistente_erro"
+    descricao: "Tratamento estruturado e amigável para pedido inexistente no Excia"
+    pergunta: "Analise o pedido 9999999."
+    ferramentas_esperadas:
+      - "buscar_pedido"
+    criterios:
+      deve_falhar: true
+      numero_pedido: "9999999"
+
+  - id: "cenario_14_consultar_estoque_geral_insumo"
+    descricao: "Consulta de saldo geral de insumo sem especificação de cor"
+    pergunta: "Qual o saldo total em estoque do insumo 01.001?"
+    ferramentas_esperadas:
+      - "consultar_estoque"
+    criterios:
+      cod_insumo: "01.001"
+
+  - id: "cenario_15_guardrail_limite_60_dias"
+    descricao: "Acionamento do guardrail de segurança para lead time > 60 dias"
+    pergunta: "Defina o corte como 75 dias para o artigo 01463009."
+    ferramentas_esperadas:
+      - "confirmar_lead_time"
+    criterios:
+      bloqueado_guardrail: true
