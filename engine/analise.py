@@ -132,31 +132,44 @@ def _analisar_linha(
         semana_alvo = _aass_sub(semana_entrega, semanas_antes)
         semana_minima = cronograma.semana_fim_aass if cronograma else semana_alvo
 
+    # Para checagem de capacidade com janela [W, Z]: se W cabe no alvo mas Z não,
+    # verificamos capacidade a partir de W para não confundir falta de capacidade com dispersão de Z.
+    semana_minima_cap = semana_minima
+    if (
+        janela_producao
+        and janela_producao.semana_w != janela_producao.semana_z
+        and semanas_entre(janela_producao.semana_w, semana_alvo) <= 0
+        and semanas_entre(janela_producao.semana_z, semana_alvo) > 0
+    ):
+        semana_minima_cap = janela_producao.semana_w
+
     # 5. Checagem de capacidade
-    analise_cap = verificar_capacidade_pedido(qtd_of, semana_alvo, semana_minima, cap, cfg)
+    analise_cap = verificar_capacidade_pedido(qtd_of, semana_alvo, semana_minima_cap, cap, cfg)
 
     # 5.5 Ajustar cronograma para backward scheduling (se cronograma foi gerado)
+    # W e Z são sempre as semanas de término reais (a partir de hoje ou emissão da OF);
+    # o reancoramento JIT não pode igualar os dois.
     if cronograma and janela_producao:
+        semana_w_real = janela_producao.semana_w
+        semana_z_real = janela_producao.semana_z
         if of_emitida and semana_of:
             # No Excia, o cronograma da OF é ancorado na semana gravada na ordem (término na quarta-feira)
             fim_producao = quarta_da_semana(semana_of)
             janela_producao.cenario_otimista = ajustar_cronograma_backward(janela_producao.cenario_otimista, fim_producao)
             janela_producao.cenario_pessimista = ajustar_cronograma_backward(janela_producao.cenario_pessimista, fim_producao)
-            janela_producao.semana_w = janela_producao.cenario_otimista.semana_fim_aass
-            janela_producao.semana_z = janela_producao.cenario_pessimista.semana_fim_aass
             cronograma = janela_producao.cenario_pessimista
-            semana_minima = cronograma.semana_fim_aass
+            semana_minima = semana_z_real
         else:
             estrategia = cfg["geral"].get("estrategia_cronograma", "jit")
             if estrategia == "jit" and analise_cap.semana_sugerida is not None:
                 fim_producao = sexta_da_semana(analise_cap.semana_sugerida)
                 janela_producao.cenario_otimista = ajustar_cronograma_backward(janela_producao.cenario_otimista, fim_producao)
                 janela_producao.cenario_pessimista = ajustar_cronograma_backward(janela_producao.cenario_pessimista, fim_producao)
-                janela_producao.semana_w = janela_producao.cenario_otimista.semana_fim_aass
-                janela_producao.semana_z = janela_producao.cenario_pessimista.semana_fim_aass
                 cronograma = janela_producao.cenario_pessimista
                 if analise_cap.cabe_no_alvo and cronograma.inicio_mais_tarde and cronograma.inicio_mais_tarde >= hoje:
                     semana_minima = min(semana_minima, analise_cap.semana_sugerida)
+        janela_producao.semana_w = semana_w_real
+        janela_producao.semana_z = semana_z_real
 
     # 6. Veredito (seção 3.8 do Sprint 2)
     if pendencia_lead_time:
@@ -174,14 +187,20 @@ def _analisar_linha(
         )
         # Regra de veredito para janela de produção (semana_w != semana_z) conforme seção 3.1 do Roadmap
         if janela_producao and janela_producao.semana_w != janela_producao.semana_z:
-            if janela_producao.semana_w <= semana_alvo and janela_producao.semana_z > semana_alvo:
-                veredito = "AMARELO"
-                atraso = semanas_entre(semana_alvo, janela_producao.semana_z)
-                motivos.append(
-                    f"Viável se os lead times reais ficarem perto do mínimo informado (semana {janela_producao.semana_w}); "
-                    f"no pior cenário estoura a semana alvo em {atraso} semana(s) (semana {janela_producao.semana_z}) — acompanhar de perto."
-                )
-                sugestao = f"Acompanhar os lead times de perto para garantir entrega na semana {janela_producao.semana_w}."
+            if semanas_entre(janela_producao.semana_w, semana_alvo) > 0:
+                # Nem W cabe no alvo -> VERMELHO, nova entrega calculada sobre Z
+                veredito = "VERMELHO"
+            elif semanas_entre(janela_producao.semana_w, semana_alvo) <= 0 and semanas_entre(janela_producao.semana_z, semana_alvo) > 0:
+                # W cabe no alvo, Z não -> AMARELO (nunca rebaixa VERMELHO por capacidade/bloqueio)
+                if veredito != "VERMELHO":
+                    veredito = "AMARELO"
+                    atraso = semanas_entre(janela_producao.semana_z, semana_alvo)
+                    motivos.append(
+                        f"Viável se os lead times reais ficarem perto do mínimo informado (semana {janela_producao.semana_w}); "
+                        f"no pior cenário estoura a semana alvo em {atraso} semana(s) (semana {janela_producao.semana_z}) — acompanhar de perto."
+                    )
+                    if semana_sug is None:
+                        sugestao = f"Acompanhar os lead times de perto para garantir entrega na semana {janela_producao.semana_w}."
 
 
 
