@@ -427,3 +427,455 @@ PASSO 7 — Validação de ponta a ponta
 3. Atualizar README.md e NOTES.md com o novo fluxo (lead time por conversa, não por cadastro).
 ```
 
+---
+
+## 9. Revisão do Bloco 1 (commit `3e5d815`, 13/10/2026) — correções obrigatórias antes do Bloco 2
+
+Revisão feita puxando o diff real (`git diff a2f0469 3e5d815`), não o resumo reportado pelo agente.
+`engine/models.py` está correto, igual ao especificado no PASSO 1. Mas `engine/cronograma.py` e
+`engine/analise.py` têm três problemas — um deles quebra a aplicação em produção hoje. **Bloco 2
+(PASSO 4 calendário / PASSO 5 bugs A3-A8) só deve começar depois desses três pontos corrigidos e
+testados.**
+
+### PROMPT — colar no Antigravity
+
+```text
+Revisão do Bloco 1 (commit 3e5d815) encontrou 3 problemas em engine/cronograma.py e
+engine/analise.py. Corrigir os três, nesta ordem, antes de iniciar qualquer tarefa do Bloco 2.
+
+PROBLEMA 1 (CRÍTICO — quebra a produção agora) — app.py e engine/orquestrador.py NÃO foram
+alterados neste commit: a chamada em produção continua sendo
+analisar(pedidos, mrp, cap, hoje, CONFIG, resultado), sem passar lead_times_informados. Como esse
+parâmetro é opcional e hoje ninguém o preenche (o chat ainda não existe), montar_cronograma()
+recebe lts_norm vazio, todo setor de todo fluxo cai em setores_faltantes, e TODO pedido analisado
+hoje — incluindo o 107487 que o Alexandre está testando — devolve PendenciaLeadTime. Resultado:
+veredito fixo "AMARELO", sem semana sugerida, sem cronograma algum, para 100% dos pedidos. Isso é
+uma regressão total do caso de uso que está em uso real agora, não um caso de borda.
+
+Correção exigida: enquanto o chat (PASSO 6) não existir, montar_cronograma() precisa continuar
+produzindo um cronograma utilizável mesmo sem lead_times_informados completo, usando
+automaticamente o valor de gerar_sugestao() (api/setor_adapter.py, já implementado no PASSO 2)
+como valor efetivo para qualquer etapa que não veio no dict informado — min e max da sugestão,
+nunca um fallback diferente. Ajustar também engine/analise.py: quando QUALQUER etapa foi resolvida
+via sugestão automática (não por um valor vindo de lead_times_informados), marcar o card
+resultante com um aviso explícito e visível (ex.: flag "lead_time_sugerido_nao_confirmado": true,
+e incluir nos motivos/avisos do veredito algo como "Lead time de N etapa(s) ainda não confirmado
+pelo analista — usando sugestão: <origem>"). O veredito não precisa virar AMARELO automaticamente
+por isso (mantém a lógica normal de _decidir_veredito), mas o aviso tem que aparecer no card e na
+UI atual, para o gestor sempre saber que aquele cronograma usa valor sugerido, não confirmado — é
+isso que cumpre o princípio "lead time nunca é assumido em silêncio" sem derrubar o uso diário da
+aplicação. PendenciaLeadTime só deve ser devolvida quando gerar_sugestao() também não tiver
+nenhuma sugestão (origem="sem_sugestao", dias_min=dias_max=0) para aquela etapa — nesse caso sim,
+não há nenhum número para usar, e cai no fluxo de pendência real.
+
+PROBLEMA 2 — a função _calcular_pcp_dias() (cálculo da duração da etapa PCP a partir do status do
+insumo: OK_ESTOQUE→2d, via tinturaria→14d, via tecelagem→21d, via compra/FALTA→28d) foi apagada
+inteiramente, e o parâmetro match de montar_cronograma() ficou sem uso (pcp_dias virou um valor
+fixo "= 2"). Essa lógica é independente do pivot de lead-time-por-conversa — ela decide a duração
+de UMA etapa (PCP) a partir da disponibilidade real do insumo no MRP, não de um cadastro estático,
+e segue necessária. Restaurar _calcular_pcp_dias() (pode ter outro nome) e voltar a usá-la para
+resolver a duração da etapa PCP a partir de match/match.insumos, exatamente como antes do commit
+3e5d815 — a única mudança deve ser que as OUTRAS etapas (não-PCP) agora vêm de
+lead_times_informados/sugestão em vez do cadastro YAML antigo. Se o analista informar
+explicitamente um valor para "PCP" no chat (lead_times_informados), esse valor informado prevalece
+sobre o cálculo automático — a sovereignty da resposta do analista (seção 4 do ROADMAP) vale também
+para PCP.
+
+PROBLEMA 3 — em montar_cronograma(), o bloco de matching por substring:
+    for k in lts_norm:
+        if k == f_norm or k in f_norm or f_norm in k:
+            matched_key = k
+é perigoso porque normalizar_nome_setor() (api/setor_adapter.py) só remove acento/caixa, sem
+tabela de aliases. Isso pode copiar o lead time confirmado de uma etapa (ex. "COSTURA") para outra
+etapa totalmente diferente cujo nome normalizado contém ou é contido pelo primeiro (ex.
+"QUAL_COSTURA", "SUB_COSTURA") — sem nunca sinalizar pendência nem perguntar nada ao analista.
+Isso viola diretamente o princípio "nunca assumir lead time em silêncio" do projeto.
+Correção exigida: remover o matching por substring. Cada etapa do fluxo real (todos_setores) só é
+considerada resolvida se normalizar_nome_setor(etapa) tiver uma correspondência EXATA em lts_norm
+(ou, com a correção do Problema 1, em gerar_sugestao()). Qualquer etapa sem correspondência exata
+usa a sugestão (Problema 1) ou cai em setores_faltantes/pendência real, nunca herda o valor de uma
+etapa de nome parecido. Se no futuro houver necessidade real de tratar sinônimos de nome de setor
+(ex.: a API da Excia usar grafias diferentes para a mesma etapa), isso deve ser uma tabela explícita
+de aliases, revisada por nós, nunca um match heurístico por substring.
+
+VALIDAÇÃO OBRIGATÓRIA antes de reportar o Bloco 1 como concluído:
+1. Teste de regressão cobrindo exatamente o cenário de produção atual: chamar
+   analisar_pedido_por_numero(numero, CONFIG) SEM nenhum lead_times_informados (como app.py faz
+   hoje) para um pedido real (ex. equivalente ao 107487) e assertar que o resultado tem um
+   cronograma válido (não None) e o aviso de "sugestão não confirmada" presente — nunca
+   PendenciaLeadTime nesse caminho, a menos que genuinamente não haja nenhuma sugestão disponível.
+2. Teste cobrindo o Problema 2: um match com insumo em status "FALTA" (ou outro status não-estoque)
+   deve produzir pcp_dias igual ao valor calculado por via de compra+tecelagem+tinturaria, igual ao
+   comportamento anterior ao commit 3e5d815 — não o valor fixo 2.
+3. Teste cobrindo o Problema 3: dois setores cujo nome normalizado é substring um do outro (ex.
+   "COSTURA" e "QUAL_COSTURA") devem ser tratados como pendências/sugestões independentes — nunca
+   um herdando o lead time informado do outro.
+4. Rodar a suíte completa (76 testes atuais + os novos) e confirmar 100% verde antes do push.
+5. No push, descrever exatamente o que mudou nos 3 pontos acima — não basta dizer "ajustes finos".
+
+Só depois dessa validação o Bloco 2 (PASSO 4 — calendário, PASSO 5 — bugs A3-A8) deve começar.
+```
+
+---
+
+## 10. Bloco 2 aprovado (commit `b873865`, 13/10/2026) — Bloco 3 liberado
+
+Revisão feita puxando o diff real (`git diff 2a0d7cf b873865`) e rodando a suíte completa num checkout
+isolado do commit de verdade (não a branch de trabalho local). **100/100 testes passando no commit
+real.** Calendário, A4 (sugestão explícita — mensagem bate com o PDF do pedido 107487), A5 (aritmética
+de semanas, limite de autorização corrigido de acordo com a decisão do Marcos: "até produção+2 sem
+autorização"), A6 (sem data inventada p/ malha em falta), A7 (agrupamento de insumo duplicado) e A8
+(falso positivo de cor + tabela explícita de aliases de setor, sem substring) — todos aprovados.
+Dois achados cosméticos, não bloqueantes, incluídos como limpeza no PASSO 0 do prompt abaixo.
+
+Com isso, **PASSO 1 a 5 do PROMPT consolidado (seção 8) estão concluídos.** Só o PASSO 6 (camada
+conversacional) e o PASSO 7 (validação ponta a ponta) restam — esse é o Bloco 3.
+
+### PROMPT — colar no Antigravity
+
+```text
+Bloco 3 do projeto "papinha-pcp-copilot": construir a camada conversacional (PASSO 6 do PROMPT
+consolidado em docs/ROADMAP_COPILOTO_CONVERSACIONAL_2026-10.md, seção 8) sobre a engine já
+parametrizada e validada dos Blocos 1 e 2. ANTES de editar qualquer arquivo, leia nesta ordem:
+  1. docs/ROADMAP_COPILOTO_CONVERSACIONAL_2026-10.md inteiro (planos vigentes, seções 3, 3.1, 4, 5 e 8).
+  2. docs/REVISAO_FEEDBACK_GESTOR_2026-09.md, Parte C inteira (C0 a C3) — é a base técnica das Fases
+     1-5 abaixo; este prompt só lista o que MUDA em relação a ela, não repete o que já está lá.
+
+ESTADO ATUAL DO CÓDIGO (não precisa refazer nada disto — já existe e está testado):
+- engine/models.py: SugestaoLeadTime, PendenciaLeadTime, JanelaProducao, CardPedido com
+  pendencia_lead_time/janela_producao/lead_time_sugerido_nao_confirmado.
+- engine/cronograma.py: montar_cronograma(linha, match, hoje, cfg, lead_times_informados=None,
+  cenario="min"|"max") -> Cronograma | PendenciaLeadTime, e montar_janela_producao(linha, match, hoje,
+  cfg, lead_times_informados=None, nova_data_fim=None) -> JanelaProducao | PendenciaLeadTime. Etapas
+  não informadas usam gerar_sugestao() automaticamente (sinalizando lead_time_sugerido_nao_confirmado);
+  PCP é calculado dinamicamente via MRP (_calcular_pcp_dias) a menos que informado explicitamente.
+- api/setor_adapter.py: normalizar_nome_setor() (accent/caixa + tabela fechada ALIASES_SETORES, SEM
+  substring) e gerar_sugestao(codigo_artigo, setor) -> SugestaoLeadTime (histórico confirmado →
+  config/lead_times_sugeridos.yaml → "sem_sugestao").
+- engine/persistencia_lead_time.py: buscar_ultimo(codigo_artigo, setor) e
+  confirmar(codigo_artigo, setor, dias_min, dias_max, confirmado_por), sobre
+  data/lead_times_confirmados.sqlite (UPSERT em codigo_artigo+setor).
+- engine/calendario.py + config/calendario.yaml: feriados 2025-2027 + paradas (férias coletivas
+  marcadas "PLACEHOLDER - substituir"), parsers/comum.py delega pra lá.
+- engine/analise.py: já marca cards com aviso explícito quando usa sugestão não confirmada; bugs
+  A3-A8 corrigidos.
+- `llm/` já existe no projeto como pacote vazio (só __init__.py) — é o lugar certo para os módulos da
+  Fase 2/3 abaixo (ferramentas.py, agente.py, prompt_sistema.md). Não criar um diretório chat/ novo.
+
+LIMPEZA PENDENTE DO BLOCO 2 (fazer primeiro, são dois ajustes de 1 linha cada):
+1. config/calendario.yaml tem a parada de férias coletivas marcada "PLACEHOLDER - substituir" — replicar
+   essa mesma marcação em NOTES.md (seção de pendências), como o PASSO 4 original pedia. Só documentação,
+   não muda comportamento.
+2. parsers/comum.py ainda tem a constante FERIADOS_NACIONAIS (não é mais usada desde que eh_dia_util
+   delega para engine/calendario.py) — remover, é código morto.
+
+PRINCÍPIOS (não negociáveis, reafirmados — já valem nos Blocos 1-2, continuam valendo aqui)
+- A IA nunca calcula data, quantidade, semana ou veredito — sempre a engine Python.
+- Lead time nunca é assumido em silêncio — já garantido pela engine; o agente só reforça isso ao
+  mostrar sempre a sugestão/histórico antes de perguntar, nunca aplicando em silêncio por conta própria.
+- A resposta do analista na conversa é SEMPRE soberana sobre sugestão, histórico ou valor genérico —
+  o agente nunca questiona nem "corrige" uma resposta comparando com o histórico.
+- Somente leitura na API do Excia. Nenhuma ferramenta chama POST/PATCH/DELETE.
+- Todo número exibido é rastreável a uma chamada de ferramenta, com a trilha visível na UI.
+- Sem números mágicos fora de config/. Dúvida de regra de negócio → NOTES.md, nunca inventar.
+- Commits pequenos, um por fase, em português, prefixo feat:/fix:/refactor:. Rodar
+  `python -m pytest tests/ -q` antes e depois de cada fase — suíte 100% verde hoje (100 testes).
+
+FASE 1 — engine injetável (engine/contexto.py, engine/carregador.py, engine/simulacao.py)
+Como especificado na Parte C (Fase 1) do documento de revisão, com um ajuste: `simular()` usa
+`montar_janela_producao()` (não `montar_cronograma()` direto), já que esse é o caminho principal agora,
+não um "modo avançado". `ContextoPedido` guarda pedido, linhas, fichas técnicas, estoques, OFs vinculadas,
+capacidade semanal, parâmetros de regras.yaml e carregado_em. `carregar_contexto(numero_pedido)` é a ÚNICA
+função que fala com o Excia, com cache em memória (TTL 30 min, invalidação manual). Depois desta fase,
+nenhuma função de engine/*.py pode importar api/* diretamente — adicionar um teste que garanta isso por
+inspeção de imports (ver Parte C, Fase 1.3).
+Teste de equivalência obrigatório: analisar_pedido_por_numero(numero) e simular(carregar_contexto(numero),
+{}) têm que dar o mesmo resultado, usando as fixtures já existentes em tests/fixtures/api/.
+
+FASE 2 — Ferramentas (llm/ferramentas.py)
+Funções puras, docstring em PT-BR (é a descrição que o modelo lê), schema de entrada validado por
+pydantic (additionalProperties=false). Lista final:
+  buscar_pedido(numero) → resumo do pedido (cliente, entrega, linhas, OFs existentes)
+  obter_fluxo_do_artigo(codigo_artigo) → sequência real de etapas via FluxoAdapter (já existe, só expor)
+  sugerir_lead_time(codigo_artigo, setor) → chama gerar_sugestao(), devolve dias_min/dias_max/origem/
+    confirmado_em — é o que o agente usa para mostrar "da última vez você informou X" antes de perguntar
+  montar_cronograma(numero_pedido, lead_times_informados: dict[str, {"min": int, "max": int}])
+    → por dentro, carrega o contexto do pedido e chama montar_janela_producao(); devolve:
+       {"status": "pendente", "faltantes": [...], "sugestoes": {...}}  (PendenciaLeadTime)
+    ou {"status": "ok", "semana_w": int, "semana_z": int, "cronograma_otimista": {...},
+        "cronograma_pessimista": {...}, "veredito": "...", "motivos": [...]}  (JanelaProducao)
+  confirmar_lead_time(codigo_artigo, setor, dias_min, dias_max) → grava via
+    engine/persistencia_lead_time.confirmar(); o agente chama isso DEPOIS que o analista responde e
+    ANTES de rechamar montar_cronograma com o valor confirmado
+  consultar_estoque(cod_insumo, cod_cor=None) → estoque tinta/crua, ordens de tinturaria, cascata
+  consultar_capacidade(semana_ini, semana_fim) → pendente por semana vs limite, semanas com folga
+  consultar_calendario(data_ini, data_fim) → feriados e paradas no período (engine/calendario.py)
+  listar_ofs(numero_pedido=None, codigo_artigo=None) → OFs com semana, situação, quantidades
+  explicar_regra(nome) → texto de regras.yaml (ex.: "por que até produção+2 sem autorização?")
+Cada ferramenta devolve dicts pequenos (< 4k tokens); listas longas resumidas com contagem + top N e
+parâmetro detalhar=True para ver tudo. Guardrails no código, não só no prompt: overrides de dias só
+aceitam inteiros 0-60; qualquer ferramenta que falhe devolve erro estruturado em PT-BR, nunca lança
+exceção não tratada pro agente.
+
+FASE 3 — Agente (llm/agente.py, llm/prompt_sistema.md)
+1. `pip install anthropic` (adicionar ao requirements.txt). Chave em ANTHROPIC_API_KEY no .env — nunca
+   hardcoded. Resolver credencial via `anthropic.Anthropic()` (client padrão, sem base_url customizado).
+2. Modelo padrão: `claude-opus-5-5` (US$ 4 / US$ 20 por milhão de tokens entrada/saída, preço vigente em
+   13/10/2026). `claude-sonnet-5-5` (US$ 2 / US$ 10, mesma janela de contexto) é alternativa válida e
+   mais barata para este volume de perguntas estruturadas — rodar os dois lado a lado na Fase 5 antes
+   de fixar qual vai pra produção; não é decisão unilateral do agente de código, reportar os dois
+   resultados.
+3. Usar `client.beta.messages.tool_runner(...)` com as ferramentas da Fase 2 decoradas com `@beta_tool`
+   — não escrever um loop manual de tool-use. `thinking={"type": "adaptive"}` (em claude-opus-5-5 o
+   thinking não pode ser desligado — nem tentar `{"type": "disabled"}`, dá erro; controlar profundidade
+   via `output_config={"effort": "medium"}`, subir para "high" se as avaliações da Fase 5 pedirem).
+   Streaming ligado (`max_tokens` por volta de 64000 em modo streaming).
+4. System prompt em `llm/prompt_sistema.md` (versionado), contendo: papel ("assistente do PCP da
+   Papinha Baby"), glossário do PCP, regras de regras.yaml/lead_times_sugeridos.yaml lidas em tempo de
+   carga, o que a IA não faz (não calcula, não grava, nunca aplica lead time sem perguntar), e a regra
+   central do pivot: "Antes de montar qualquer cronograma, você precisa da duração de CADA etapa do
+   fluxo real do artigo — um valor único ou uma faixa (min-max). Se a ferramenta devolver status
+   'pendente', pergunte ao analista as etapas faltantes, mostrando a sugestão/histórico (via
+   sugerir_lead_time) quando houver e deixando claro que é só sugestão — nunca aplique sem perguntar.
+   A resposta do analista nesta conversa é sempre soberana — nunca questione, nunca substitua por conta
+   própria; no máximo mencione uma vez se o valor for muito diferente do histórico, mas siga com o que
+   o analista confirmar. Depois que o analista responder, chame confirmar_lead_time antes de rechamar
+   montar_cronograma. Se o resultado vier como janela (semana_w a semana_z), apresente os dois
+   extremos, nunca esconda a incerteza atrás de um número só." Colocar cache_control ephemeral no
+   system prompt; manter a lista de ferramentas em ordem fixa (prompt caching — confirmar
+   usage.cache_read_input_tokens > 0 a partir da 2ª mensagem da conversa).
+5. Estado da conversa por sessão de usuário (cookie de sessão já existe no projeto): histórico de
+   mensagens (limitar a 40 turnos, compactar os anteriores) + contexto de pedido ativo. Guardar em
+   data/chat.db (sqlite, seguir o padrão de data/lead_times_confirmados.sqlite) para sobreviver a
+   reinício do processo.
+6. Timeout de 90s por turno; qualquer tool_result com erro usa is_error=true, nunca lança exceção sem
+   tratamento pro usuário.
+
+FASE 4 — Interface (ui/index.html ou novo ui/chat.html — decidir pelo que for mais simples de integrar
+com o layout atual)
+1. Painel "Copiloto": caixa de mensagem, respostas em streaming (SSE via POST /chat/mensagem → GET
+   /chat/stream/{id} em app.py), chips de sugestão ("Analisar pedido 107487", "Tem malha crua pra esse
+   pedido?", "Qual a primeira semana com folga de 3.000 peças?").
+2. Quando a IA chamar montar_cronograma e vier status "ok", renderizar o card do resultado — TEM que
+   saber mostrar tanto cronograma único (semana_w == semana_z) quanto janela (duas datas de término,
+   duas timelines ou uma timeline com faixa visual) — ver seção 3.1 do roadmap pros três casos de
+   veredito (verde/amarelo/vermelho) com janela.
+3. Quando vier status "pendente", a UI mostra a pergunta do agente com as etapas faltantes e as
+   sugestões (se houver), em formato de formulário rápido OU aceita a resposta em texto livre — os dois
+   caminhos têm que funcionar, porque o analista pode responder em linguagem natural no chat.
+4. Cada resposta tem um expansor "Como cheguei nisso" listando ferramentas chamadas + parâmetros +
+   tempo.
+
+FASE 5 — Qualidade e custo
+1. tests/chat/cenarios.yaml com pelo menos 15 perguntas reais (as do feedback do gestor + o cenário do
+   pedido 107487 com faixas propositalmente diferentes em duas etapas) e a resposta esperada em termos
+   de ferramentas chamadas e números-chave. Rodar contra as fixtures (sem Excia real).
+2. Registrar por turno: tokens de entrada/saída/cache, custo estimado, ferramentas chamadas, latência.
+   Endpoint /api/admin/chat-uso com totais por dia (seguir o padrão das outras abas de ui/admin.html).
+3. Comparar claude-opus-5-5 vs claude-sonnet-5-5 nos cenários de tests/chat/cenarios.yaml — reportar
+   qualidade e custo por conversa dos dois antes de fixar o modelo de produção.
+4. Documentar em README.md: como configurar ANTHROPIC_API_KEY, custo esperado por conversa, o que a IA
+   faz e não faz.
+
+ENTREGA MÍNIMA (MVP) = Fases 1, 2, 3 e 4.1-4.2. Fase 4.3-4.4 e 5 fecham a versão comercializável — pode
+ficar pra depois do primeiro teste real com o Alexandre, mas não pular a Fase 5.1 (os cenários de teste)
+antes de qualquer teste com usuário real.
+
+PASSO 7 — Validação de ponta a ponta (fazer ao final, mesmo que entregue em partes)
+1. Fluxo completo com o pedido 107487: pedir ao chat pra analisá-lo, responder com faixas
+   propositalmente diferentes em pelo menos duas etapas, confirmar que a janela [W, Z] sai coerente e
+   que o veredito reflete os dois cenários.
+2. Repetir a mesma pergunta pro mesmo artigo numa conversa nova e confirmar que a sugestão mostrada
+   reflete o que foi confirmado na primeira rodada, e que uma resposta diferente do analista nesta
+   segunda rodada prevalece sem o agente questionar.
+3. Atualizar README.md e NOTES.md com o fluxo novo (lead time por conversa, não por cadastro).
+
+No push final, descrever o que foi implementado por fase — não basta "camada conversacional pronta".
+Reportar aqui antes de eu revisar o diff real: qual modelo (opus ou sonnet) foi usado nos testes da
+Fase 5.3 e por quê, e se a Fase 5 (qualidade/custo) foi completada ou ficou para depois do MVP.
+```
+
+
+---
+
+## 11. Decisão de canal do produto — 14/12/2026
+
+**Decidido (Marcos, 14/12):** o produto é um **chat próprio** (backend FastAPI + API da Anthropic com
+tool use), construído como descrito nas seções 5 e 10. A via **MCP + assinatura do Claude pela Papinha
+Baby está descartada** — não entra no escopo, nem como canal opcional.
+
+**Por que o chat próprio:**
+- **Limite de assunto é requisito, e só o chat próprio o cumpre.** O agente só enxerga as ferramentas de
+  PCP (somente leitura) e o system prompt restringe o tema; fora do PCP ele recusa com educação. No
+  Claude assinado, o assunto não pode ser restringido pelo nosso lado. (Os modelos não geram imagem nem
+  vídeo; o risco real é conversa fora do tema, não esses formatos.)
+- **Rede.** O Excia só é alcançável pela VPN da Papinha Baby. O backend roda na VM Oracle, que já o
+  enxerga. Um conector remoto do Claude conectaria a partir da nuvem da Anthropic e exigiria endpoint
+  público ou túnel; um MCP local exigiria VPN e instalação em cada PC.
+- **Resultado na tela.** Os cards atuais e a janela de produção [W, Z] só aparecem no nosso UI.
+- **Custo e auditoria.** Pago por uso numa chave única, com registro por turno (Fase 5.2).
+
+**Como o limite de assunto entra no Bloco 3 (acréscimos às Fases 3 e 5):**
+1. `llm/prompt_sistema.md`: escopo fechado em PCP da Papinha Baby e dados obtidos pelas ferramentas;
+   pedidos fora disso recebem uma recusa curta e a oferta de ajuda com PCP.
+2. Sem ferramenta de escrita no Excia e sem ferramenta genérica (web, código, arquivos).
+3. Opcional, só se os testes mostrarem desvio de assunto: classificador barato na entrada (modelo
+   pequeno) que barra mensagens fora do tema antes do agente principal.
+4. `tests/chat/cenarios.yaml` ganha pelo menos 5 cenários fora de escopo (poema, imagem, vídeo,
+   pergunta pessoal, política) com resposta esperada: recusa curta e nenhuma ferramenta chamada.
+
+**Ordem de trabalho:** as Fases 1 e 2 (engine injetável e `llm/ferramentas.py`) continuam sendo o
+primeiro passo e seguem o prompt da seção 10 sem mudança.
+
+**Pendências abertas em 14/12/2026:**
+1. Nenhum commit do Bloco 3 chegou ao GitHub desde 13/10 (`master` continua em `b873865`; `llm/` só
+   tem `__init__.py`). Reenviar o prompt da seção 10 ao Antigravity.
+2. Mostrar os Blocos 1 e 2 ao Alexandre antes de investir semanas no chat; nada foi mostrado a ele
+   desde outubro.
+3. Datas das férias coletivas 2026/27 continuam como "PLACEHOLDER - substituir". No produto final o
+   analista informa o que for específico na conversa, mas o `calendario.yaml` precisa estar correto
+   para o período que começa em 21/12/2026.
+4. Aprovar com a Papinha Baby a chave `ANTHROPIC_API_KEY` e o orçamento de uso do chat.
+5. Revisar as skills instaladas em `.claude/agents` na máquina local (não estão no GitHub).
+
+---
+
+## 12. Revisão do Bloco 3 (commits `9451e88`..`5a541f1`, no `master` desde 14/12/2026) — NÃO aprovado
+
+Revisão feita sobre o diff real, com a suíte rodando num checkout isolado (136 de 137 testes passam; a
+única falha, `test_setor_adapter_lead_times`, exige credenciais do Excia e falha igual no Bloco 2) e com
+quatro provas executadas à parte: chamadas HTTP sem login, o agente real contra um servidor Anthropic
+simulado, a ferramenta `montar_cronograma` sem nenhuma etapa informada e a janela W–Z com faixas largas.
+**Nada foi testado contra o modelo real nem contra o Excia** (sem chave e sem VPN): o comportamento do
+modelo (se pergunta, se respeita a soberania) segue sem validação.
+
+**Aprovado:** Fase 1 (`engine/contexto.py`, `carregador.py`, `simulacao.py`, `sugestoes.py`): a engine não
+importa `api/*`, o caminho de produção (`/analisar-pedido`) continua igual e protegido, e o formato da
+chamada ao SDK está certo (`tool_runner`, thinking adaptativo, effort medium, cache no system prompt,
+ferramentas em ordem fixa). Nenhuma chave real no repositório.
+
+**Bloqueantes (provados):**
+1. **Chat sem autenticação.** `/chat`, `/chat/mensagem`, `/chat/stream`, `/chat/historico`, `/chat/limpar`
+   e `/api/admin/chat-uso` respondem 200 sem login (`/` dá 303 e `/analisar-pedido` dá 401). Qualquer um
+   com o endereço gasta a chave da Anthropic e consulta o Excia pela VM. O `session_id` vem do cliente, sem
+   dono: qualquer sessão pode ser lida ou apagada. O `modelo` vem do cliente, sem lista permitida.
+2. **A regra central do pivô não vale no chat.** Com nenhuma etapa informada, `montar_cronograma` devolve
+   `status: "ok"` (veredito VERMELHO, semana 2704) em vez de `pendente`: a engine preenche tudo com as
+   sugestões do YAML (correção do Bloco 1 para a produção). O agente só pergunta quando vem `pendente`, então
+   nunca pergunta. O teste "ponta a ponta" chama as ferramentas direto e nunca cobre esse caso.
+3. **A janela [W, Z] colapsa.** Com faixas muito largas (início otimista 17/02, pessimista 16/12), W é igual
+   a Z em todos os cenários testados, porque `engine/analise.py` (passo 5.5) reancora os dois cenários no
+   mesmo fim de produção. A regra AMARELO da seção 3.1 (`engine/analise.py`, bloco "janela") nunca dispara.
+
+**Altos (provados ou lidos no código):**
+4. A mensagem do usuário é enviada duas vezes a cada turno (salva antes de montar o histórico, que a relê e
+   a reanexa). Depois de ~20 turnos a lista começa com `assistant`, e a API exige que comece com `user`.
+5. Tokens e custo contam só a última chamada ao modelo (`until_done()` devolve a última mensagem): 1500 de
+   entrada reportados contra 2500 reais na simulação. `/chat-uso` e o "custo medido" ficam errados. O
+   preço de cache do Opus está 0,40; o correto é 0,20.
+6. `consultar_capacidade` sempre falha: chama `buscar_capacidade()` sem o `cfg` obrigatório, e usa 80000
+   fixo em vez de `capacidade.limite_total_semana`. Os testes não pegam porque usam `MagicMock`, que aceita
+   qualquer argumento.
+7. `consultar_estoque` filtra por `params={"item": ...}`; o restante do projeto usa `codigo` + `tipo`. Se o
+   Excia ignorar `item`, o saldo somado é de todos os itens. Precisa de teste real na VM.
+8. Simulação: `quebra_pct` grava `buffer_pecas_pct`, mas a engine lê `buffer_producao_pct` (sem efeito).
+   `semana_alvo`, `semana_fim_producao` e `calendario_extra` são aceitos e ignorados, mas contam como
+   override. `explicar_regra` também lê a chave errada.
+9. `montar_cronograma` (ferramenta) analisa só a primeira linha do pedido (`res.pedidos[0]`), sem avisar.
+10. O card da UI lê `cronograma_*.termino`, que a ferramenta não envia (`data_fim`): a data de término
+    nunca aparece.
+
+**Médios:** `confirmar_lead_time` aceita `confirmado_por` vindo do modelo, e nada liga a gravação ao que o
+analista disse. O "timeout de 90 s por turno" é por requisição e não há `max_iterations` (laço sem limite).
+A UI interpola `motivos`, `args`, setores e erros sem escapar. `_obter_adapter_cls` inspeciona
+`unittest.mock` no código de produção. `NOTES.md` afirma "custo medido nos 15 cenários" e "Fase 5 100%
+validada", mas nenhum teste ou script chama o modelo; os números coincidem com as estimativas do roadmap.
+`listar_ofs` usa constantes fixas (`emissao=01/01/2025`, `situacao=P`). Fora do Bloco 3 e já existentes:
+falha de capacidade ou MRP vira "sem dados" em silêncio e a OF cai na primeira da lista quando nenhuma casa.
+
+### PROMPT — colar no Antigravity (Bloco 3.1)
+
+```text
+Revisão do Bloco 3 (commits 9451e88..5a541f1) encontrou problemas provados. Não mostrar o chat a usuários
+reais nem expor /chat na internet até concluir os passos 1 a 3. Antes de tudo, leia
+docs/ROADMAP_COPILOTO_CONVERSACIONAL_2026-10.md, seções 11 e 12. Um commit por passo, suíte verde antes e
+depois. Testes novos NÃO podem usar MagicMock solto para ferramentas ou adapters: usar
+patch(..., autospec=True) ou fakes com a assinatura real, para pegar chamadas com argumentos errados.
+
+PASSO 1 — Segurança do chat (app.py, llm/persistencia_chat.py)
+1. Todas as rotas /chat*, incluindo a página /chat e /chat/stream, exigem login (mesmo padrão de
+   /analisar-pedido: 401 em JSON; /chat redireciona para /login). Remover o usuário "analista" padrão.
+2. /api/admin/chat-uso exige role admin, como as outras rotas /api/admin/*.
+3. session_id pertence ao usuário: guardar o dono em chat_sessoes e negar (404) acesso, leitura ou limpeza
+   a sessão de outro usuário. Gerar o session_id no servidor; remover o "sessao_padrao" compartilhado.
+4. Lista permitida de modelos (claude-opus-5-5 e claude-sonnet-5-5); qualquer outro valor vira 400.
+5. Limite de taxa por usuário e por IP (reaproveitar verificar_rate_limit), um turno por vez por sessão,
+   e liberar a fila de _CHAT_STREAM_QUEUES se o stream nunca for aberto (expiração).
+6. Testes: cada rota sem cookie dá 401/303; com usuário comum dá 403 em chat-uso; usuário B não lê nem
+   apaga a sessão de A; modelo fora da lista dá 400.
+
+PASSO 2 — Regra central do pivô no chat (engine/cronograma.py, analise.py, simulacao.py, ferramentas.py)
+1. Adicionar o parâmetro estrito (padrão False, para não mudar /analisar-pedido) a montar_cronograma,
+   montar_janela_producao, analisar e simular. Em modo estrito, NENHUMA sugestão (histórico ou YAML) é
+   aplicada como valor: toda etapa que não veio em lead_times_informados volta em PendenciaLeadTime, com
+   as sugestões apenas listadas. PCP continua calculado pelo MRP, salvo se informado.
+2. A ferramenta montar_cronograma do chat usa estrito=True. Resultado com lead_time_sugerido_nao_confirmado
+   nunca pode sair do chat com status "ok".
+3. llm/prompt_sistema.md: deixar explícito que "ok" só ocorre com todas as etapas confirmadas.
+4. Testes: nenhuma etapa informada => status "pendente" com todas as etapas do fluxo em "faltantes" e as
+   sugestões em "sugestoes"; só parte informada => pendente com o resto; tudo informado => ok. Ajustar
+   tests/test_ponta_a_ponta_copiloto.py para cobrir o caso "pendente, depois responde, depois ok".
+
+PASSO 3 — Janela [W, Z] (engine/analise.py, passo 5.5 e bloco de veredito da janela)
+1. W e Z são as semanas de término dos cenários mínimo e máximo calculados a partir do início real (hoje ou
+   emissão da OF), como na seção 3.1. O reancoramento JIT não pode igualar os dois: guardar W e Z antes dele
+   ou reancorar cada cenário na sua própria semana viável.
+2. Veredito: VERDE se Z cabe no alvo e há capacidade; AMARELO se W cabe e Z não; VERMELHO se nem W cabe, com
+   a nova entrega calculada sobre Z. A regra nunca pode rebaixar um veredito pior (VERMELHO) para AMARELO.
+   Não sobrescrever a sugestão da regra A4 quando a semana sugerida já existe.
+3. Testes pelo caminho analisar(), não só montar_janela_producao: faixas largas dão W < Z e AMARELO quando
+   W <= alvo < Z; faixas pontuais dão W == Z; capacidade lotada nunca devolve AMARELO.
+
+PASSO 4 — Agente (llm/agente.py, llm/persistencia_chat.py)
+1. Não duplicar a mensagem do usuário: montar o histórico sem a mensagem recém-salva, ou não reanexá-la.
+2. O histórico enviado ao modelo sempre começa por "user" (descartar mensagens do início até a primeira
+   "user", ou compactar). Teste com 25 turnos.
+3. Somar o uso de TODAS as chamadas do turno (por exemplo, acumular o usage de cada mensagem do runner),
+   não só da última. PRECOS_MODELOS do Opus: cache_read 0,20. Teste com servidor Anthropic simulado
+   (httpx MockTransport) com dois passos e uso diferente em cada um.
+4. Passar max_iterations a tool_runner (valor em config/, sugestão 10) e impor um limite de tempo por turno
+   inteiro, não só por requisição.
+5. confirmar_lead_time: confirmado_por vem do usuário da sessão, não do modelo (remover o parâmetro do
+   schema da ferramenta). Só gravar valores presentes na mensagem do usuário do turno ou em formulário
+   enviado pela UI; registrar a mensagem de origem.
+6. Remover o uso de unittest.mock e sys.modules em engine/carregador.py (_obter_adapter_cls): injetar os
+   adapters por parâmetro ou fixture.
+
+PASSO 5 — Ferramentas e simulação
+1. consultar_capacidade: passar o cfg e ler o limite de capacidade.limite_total_semana. Corrigir também o
+   texto de explicar_regra (80.000 fixo).
+2. consultar_estoque: usar os mesmos parâmetros do mrp_adapter (codigo, tipo, cor) e conferir o nome real
+   do filtro na VM contra o Excia; anexar a resposta real como evidência.
+3. simulacao.py: quebra_pct deve gravar buffer_producao_pct. Implementar semana_alvo, semana_fim_producao
+   e calendario_extra OU removê-los do schema com erro claro "não suportado"; nada pode ser aceito e ignorado.
+   Corrigir explicar_regra (chaves buffer_producao_pct e as de semanas_*).
+4. montar_cronograma (ferramenta): tratar todas as linhas do pedido (resultado por linha ou parâmetro
+   codigo_artigo obrigatório quando houver mais de uma) e dizer ao analista quando houver mais de uma.
+5. listar_ofs: tirar emissao e situacao fixas para config/.
+6. ui/chat.html: ler data_fim em vez de termino e escapar tudo o que vai para innerHTML (motivos, args,
+   setores, erros), com uma função esc().
+
+PASSO 6 — Escopo do chat (decisão da seção 11) e honestidade da documentação
+1. llm/prompt_sistema.md: escopo fechado em PCP da Papinha Baby; pedidos fora disso recebem recusa curta.
+2. tests/chat/cenarios.yaml: pelo menos 5 cenários fora de escopo (poema, imagem, vídeo, pergunta pessoal,
+   política) com resposta esperada: recusa curta, nenhuma ferramenta chamada.
+3. NOTES.md e README.md: remover "custo medido" e "Fase 5 100% validada" enquanto não houver medição real.
+   Só reescrever com números depois do passo 7.
+
+PASSO 7 — Teste com o modelo real (na VM, com chave e VPN)
+1. Rodar os 15 cenários + os 5 fora de escopo contra claude-opus-5-5 e claude-sonnet-5-5; salvar o
+   resultado em tests/chat/resultados/ (ferramentas chamadas, respostas, tokens, custo, latência).
+2. Conferir de verdade: o agente pergunta antes de montar; respeita a faixa informada; confirma antes de
+   recalcular; recusa o que está fora de escopo; mostra janela W≠Z com faixas largas.
+3. No push, reportar o que foi provado, com o caminho dos arquivos de resultado, e o que ficou de fora.
+```
