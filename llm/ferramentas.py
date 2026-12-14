@@ -167,9 +167,123 @@ def sugerir_lead_time(codigo_artigo: str, setor: str) -> dict:
 # 4. montar_cronograma
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _carregar_regras_cfg() -> dict:
+    cfg_path = Path(__file__).parent.parent / "config" / "regras.yaml"
+    if cfg_path.exists():
+        with open(cfg_path, encoding="utf-8") as f:
+            return yaml.safe_load(f) or {}
+    return {}
+
+
+def _serializar_card_cronograma(num: str, card) -> dict:
+    """Converte um CardPedido (pendente ou ok) no payload estruturado de montar_cronograma."""
+    if card.pendencia_lead_time:
+        faltantes = card.pendencia_lead_time.setores_faltantes
+        sugestoes_dict = {
+            s: {
+                "dias_min": sug.dias_min,
+                "dias_max": sug.dias_max,
+                "origem": sug.origem,
+                "confirmado_em": sug.confirmado_em.isoformat() if sug.confirmado_em else None,
+            }
+            for s, sug in card.pendencia_lead_time.sugestoes.items()
+        }
+        return {
+            "sucesso": True,
+            "status": "pendente",
+            "numero_pedido": num,
+            "artigo": card.artigo,
+            "cor": card.cod_cor,
+            "faltantes": faltantes,
+            "sugestoes": sugestoes_dict,
+            "mensagem": (
+                f"Aguardando definição da duração de {len(faltantes)} etapa(s) do fluxo produtivo: "
+                f"{', '.join(faltantes[:6])}{'...' if len(faltantes) > 6 else ''}"
+            ),
+        }
+
+    if card.lead_time_sugerido_nao_confirmado:
+        etapas_sug = getattr(card.cronograma, "etapas_sugeridas", {}) if card.cronograma else {}
+        faltantes_sug = list(etapas_sug.keys())
+        sugestoes_dict = {
+            s: {
+                "dias_min": sug.dias_min,
+                "dias_max": sug.dias_max,
+                "origem": sug.origem,
+                "confirmado_em": sug.confirmado_em.isoformat() if sug.confirmado_em else None,
+            }
+            for s, sug in etapas_sug.items()
+        }
+        return {
+            "sucesso": True,
+            "status": "pendente",
+            "numero_pedido": num,
+            "artigo": card.artigo,
+            "cor": card.cod_cor,
+            "faltantes": faltantes_sug,
+            "sugestoes": sugestoes_dict,
+            "mensagem": "Lead times sugeridos ainda não confirmados pelo analista.",
+        }
+
+    janela = card.janela_producao
+    crono_otimista = janela.cenario_otimista if janela else card.cronograma
+    crono_pessimista = janela.cenario_pessimista if janela else card.cronograma
+
+    fases_otimistas = [
+        {
+            "setor": f.nome,
+            "dias": f.dias,
+            "inicio": formatar_data_br(f.inicio),
+            "fim": formatar_data_br(f.fim),
+        }
+        for f in (crono_otimista.fases if crono_otimista else [])
+    ]
+    fases_pessimistas = [
+        {
+            "setor": f.nome,
+            "dias": f.dias,
+            "inicio": formatar_data_br(f.inicio),
+            "fim": formatar_data_br(f.fim),
+        }
+        for f in (crono_pessimista.fases if crono_pessimista else [])
+    ]
+
+    semana_w = janela.semana_w if janela else (crono_otimista.semana_fim_aass if crono_otimista else card.semana_alvo)
+    semana_z = janela.semana_z if janela else (crono_pessimista.semana_fim_aass if crono_pessimista else card.semana_alvo)
+
+    return {
+        "sucesso": True,
+        "status": "ok",
+        "numero_pedido": num,
+        "artigo": card.artigo,
+        "cor": card.cod_cor,
+        "semana_alvo": card.semana_alvo,
+        "semana_w": semana_w,
+        "semana_z": semana_z,
+        "veredito": card.veredito,
+        "motivos": card.motivos,
+        "sugestao": card.sugestao,
+        "sugestao_semana": card.sugestao_semana,
+        "lead_time_sugerido_nao_confirmado": card.lead_time_sugerido_nao_confirmado,
+        "cronograma_otimista": {
+            "semana_fim": crono_otimista.semana_fim_aass if crono_otimista else semana_w,
+            "data_fim": formatar_data_br(crono_otimista.data_fim) if (crono_otimista and crono_otimista.data_fim) else None,
+            "inicio_mais_tarde": formatar_data_br(crono_otimista.inicio_mais_tarde) if (crono_otimista and crono_otimista.inicio_mais_tarde) else None,
+            "fases": fases_otimistas,
+        },
+        "cronograma_pessimista": {
+            "semana_fim": crono_pessimista.semana_fim_aass if crono_pessimista else semana_z,
+            "data_fim": formatar_data_br(crono_pessimista.data_fim) if (crono_pessimista and crono_pessimista.data_fim) else None,
+            "inicio_mais_tarde": formatar_data_br(crono_pessimista.inicio_mais_tarde) if (crono_pessimista and crono_pessimista.inicio_mais_tarde) else None,
+            "fases": fases_pessimistas,
+        },
+    }
+
+
 def montar_cronograma(
     numero_pedido: str,
     lead_times_informados: Optional[Dict[str, Any]] = None,
+    codigo_artigo: Optional[str] = None,
 ) -> dict:
     """
     Calcula o cronograma e a janela de produção de um pedido com base nas durações informadas.
@@ -212,107 +326,34 @@ def montar_cronograma(
         if not res.pedidos:
             return _erro_estruturado(f"Nenhuma linha de produto pôde ser analisada para o pedido {num}.")
 
-        card = res.pedidos[0]
+        cards = res.pedidos
+        if codigo_artigo:
+            art_filtro = str(codigo_artigo).strip()
+            cards = [c for c in res.pedidos if str(c.artigo).strip() == art_filtro]
+            if not cards:
+                disponiveis = ", ".join(sorted({str(c.artigo) for c in res.pedidos}))
+                return _erro_estruturado(
+                    f"Artigo '{art_filtro}' não encontrado no pedido {num}. Artigos disponíveis: {disponiveis}."
+                )
 
-        # Cenário 1: Pendência de lead times
-        if card.pendencia_lead_time:
-            faltantes = card.pendencia_lead_time.setores_faltantes
-            sugestoes_dict = {}
-            for s, sug in card.pendencia_lead_time.sugestoes.items():
-                sugestoes_dict[s] = {
-                    "dias_min": sug.dias_min,
-                    "dias_max": sug.dias_max,
-                    "origem": sug.origem,
-                    "confirmado_em": sug.confirmado_em.isoformat() if sug.confirmado_em else None,
-                }
-            return {
-                "sucesso": True,
-                "status": "pendente",
-                "numero_pedido": num,
-                "faltantes": faltantes,
-                "sugestoes": sugestoes_dict,
-                "mensagem": (
-                    f"Aguardando definição da duração de {len(faltantes)} etapa(s) do fluxo produtivo: "
-                    f"{', '.join(faltantes[:6])}{'...' if len(faltantes) > 6 else ''}"
-                ),
-            }
+        if len(cards) == 1:
+            return _serializar_card_cronograma(num, cards[0])
 
-        # Guardrail de integridade: resultado com lead time sugerido não confirmado nunca sai como "ok"
-        if card.lead_time_sugerido_nao_confirmado:
-            etapas_sug = getattr(card.cronograma, "etapas_sugeridas", {}) if card.cronograma else {}
-            faltantes_sug = list(etapas_sug.keys())
-            sugestoes_dict = {
-                s: {
-                    "dias_min": sug.dias_min,
-                    "dias_max": sug.dias_max,
-                    "origem": sug.origem,
-                    "confirmado_em": sug.confirmado_em.isoformat() if sug.confirmado_em else None,
-                }
-                for s, sug in etapas_sug.items()
-            }
-            return {
-                "sucesso": True,
-                "status": "pendente",
-                "numero_pedido": num,
-                "faltantes": faltantes_sug,
-                "sugestoes": sugestoes_dict,
-                "mensagem": "Lead times sugeridos ainda não confirmados pelo analista.",
-            }
-
-        # Cenário 2: Cálculo concluído (JanelaProducao)
-        janela = card.janela_producao
-        crono_otimista = janela.cenario_otimista if janela else card.cronograma
-        crono_pessimista = janela.cenario_pessimista if janela else card.cronograma
-
-        fases_otimistas = []
-        if crono_otimista:
-            for f in crono_otimista.fases:
-                fases_otimistas.append({
-                    "setor": f.nome,
-                    "dias": f.dias,
-                    "inicio": formatar_data_br(f.inicio),
-                    "fim": formatar_data_br(f.fim),
-                })
-
-        fases_pessimistas = []
-        if crono_pessimista:
-            for f in crono_pessimista.fases:
-                fases_pessimistas.append({
-                    "setor": f.nome,
-                    "dias": f.dias,
-                    "inicio": formatar_data_br(f.inicio),
-                    "fim": formatar_data_br(f.fim),
-                })
-
-        semana_w = janela.semana_w if janela else (crono_otimista.semana_fim_aass if crono_otimista else card.semana_alvo)
-        semana_z = janela.semana_z if janela else (crono_pessimista.semana_fim_aass if crono_pessimista else card.semana_alvo)
-
-        return {
-            "sucesso": True,
-            "status": "ok",
-            "numero_pedido": num,
-            "artigo": card.artigo,
-            "semana_alvo": card.semana_alvo,
-            "semana_w": semana_w,
-            "semana_z": semana_z,
-            "veredito": card.veredito,
-            "motivos": card.motivos,
-            "sugestao": card.sugestao,
-            "sugestao_semana": card.sugestao_semana,
-            "lead_time_sugerido_nao_confirmado": card.lead_time_sugerido_nao_confirmado,
-            "cronograma_otimista": {
-                "semana_fim": crono_otimista.semana_fim_aass if crono_otimista else semana_w,
-                "data_fim": formatar_data_br(crono_otimista.data_fim) if (crono_otimista and crono_otimista.data_fim) else None,
-                "inicio_mais_tarde": formatar_data_br(crono_otimista.inicio_mais_tarde) if (crono_otimista and crono_otimista.inicio_mais_tarde) else None,
-                "fases": fases_otimistas,
-            },
-            "cronograma_pessimista": {
-                "semana_fim": crono_pessimista.semana_fim_aass if crono_pessimista else semana_z,
-                "data_fim": formatar_data_br(crono_pessimista.data_fim) if (crono_pessimista and crono_pessimista.data_fim) else None,
-                "inicio_mais_tarde": formatar_data_br(crono_pessimista.inicio_mais_tarde) if (crono_pessimista and crono_pessimista.inicio_mais_tarde) else None,
-                "fases": fases_pessimistas,
-            },
-        }
+        resultados_por_linha = [_serializar_card_cronograma(num, c) for c in cards]
+        alguma_pendente = any(r.get("status") != "ok" for r in resultados_por_linha)
+        primeiro = resultados_por_linha[0]
+        saida = dict(primeiro)
+        saida.update({
+            "status": "pendente" if alguma_pendente else "ok",
+            "multiplas_linhas": True,
+            "total_linhas": len(resultados_por_linha),
+            "resultados_por_linha": resultados_por_linha,
+            "aviso": (
+                f"O pedido {num} possui {len(resultados_por_linha)} linhas/artigos. "
+                "Apresente os resultados por linha ou informe codigo_artigo para focar em uma linha específica."
+            ),
+        })
+        return saida
     except Exception as e:
         return _erro_estruturado(f"Erro ao montar cronograma do pedido {numero_pedido}: {str(e)}")
 
@@ -414,11 +455,12 @@ def confirmar_lead_time(
 def consultar_estoque(
     cod_insumo: str,
     cod_cor: Optional[str] = None,
+    tipo: str = "M",
     detalhar: bool = False,
 ) -> dict:
     """
     Consulta o estoque físico (tinto e cru) e ordens em tinturaria de um insumo no Excia.
-    Apresenta disponibilidade atual e quantidade a caminho.
+    Usa os parâmetros oficiais do endpoint Estoque (codigo, tipo, cor).
     """
     try:
         item = str(cod_insumo).strip()
@@ -426,7 +468,11 @@ def consultar_estoque(
             return _erro_estruturado("Código do insumo não informado.")
 
         client = ExciaAPIClient()
-        resp_est = client.get("Estoque", params={"item": item})
+        params: Dict[str, Any] = {"codigo": item, "tipo": str(tipo or "M").strip()}
+        if cod_cor:
+            params["cor"] = str(cod_cor).strip()
+
+        resp_est = client.get("Estoque", params=params)
         itens_est = resp_est if isinstance(resp_est, list) else []
 
         cor_filtro = str(cod_cor).strip().zfill(4) if cod_cor else None
@@ -439,20 +485,26 @@ def consultar_estoque(
         else:
             itens_filtrados = itens_est
 
-        total_saldo = sum(float(i.get("saldo", 0.0) or 0.0) for i in itens_filtrados)
+        total_saldo = sum(float(i.get("quantidade", i.get("saldo", 0.0)) or 0.0) for i in itens_filtrados)
         total_reservado = sum(float(i.get("reservado", 0.0) or 0.0) for i in itens_filtrados)
-        total_disponivel = sum(float(i.get("disponivel", 0.0) or 0.0) for i in itens_filtrados)
+        total_disponivel = sum(
+            float(i.get("disponivel", i.get("quantidade", i.get("saldo", 0.0))) or 0.0)
+            for i in itens_filtrados
+        )
 
         detalhes = []
         limite = len(itens_filtrados) if detalhar else min(10, len(itens_filtrados))
         for it in itens_filtrados[:limite]:
+            qtd = float(it.get("quantidade", it.get("saldo", 0.0)) or 0.0)
             detalhes.append({
+                "codigo": it.get("codigo", item),
                 "cor": it.get("cor"),
                 "desc_cor": it.get("desc_cor"),
                 "deposito": it.get("deposito"),
-                "saldo": float(it.get("saldo", 0.0) or 0.0),
+                "quantidade": qtd,
+                "saldo": qtd,
                 "reservado": float(it.get("reservado", 0.0) or 0.0),
-                "disponivel": float(it.get("disponivel", 0.0) or 0.0),
+                "disponivel": float(it.get("disponivel", qtd) or 0.0),
             })
 
         return {
@@ -488,9 +540,10 @@ def consultar_capacidade(
         if s_ini > s_fim:
             s_ini, s_fim = s_fim, s_ini
 
+        cfg = _carregar_regras_cfg()
         cap_adapter = CapacidadeAdapter()
-        cap = cap_adapter.buscar_capacidade()
-        limite = 80000
+        cap = cap_adapter.buscar_capacidade(cfg=cfg)
+        limite = int(cfg.get("capacidade", {}).get("limite_total_semana", 80000))
 
         semanas_analisadas = []
         semanas_com_folga = []
@@ -593,8 +646,13 @@ def listar_ofs(
     Permite filtrar por número de pedido ou código de artigo.
     """
     try:
+        cfg = _carregar_regras_cfg()
+        ofs_cfg = cfg.get("ofs", {})
         client = ExciaAPIClient()
-        params = {"emissao": "01/01/2025", "situacao": "P"}
+        params = {
+            "emissao": str(ofs_cfg.get("emissao_padrao", "01/01/2025")),
+            "situacao": str(ofs_cfg.get("situacao_padrao", "P")),
+        }
         if numero_pedido:
             params["pedido"] = str(numero_pedido).strip()
 
@@ -644,34 +702,44 @@ def explicar_regra(nome: str) -> dict:
         if not termo:
             return _erro_estruturado("Nome da regra não informado.")
 
-        cfg_path = Path(__file__).parent.parent / "config" / "regras.yaml"
-        with open(cfg_path, encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
+        cfg = _carregar_regras_cfg()
+        geral_cfg = cfg.get("geral", {})
 
         # Mapeamento explicativo em PT-BR
         if "entrega" in termo or "nova_data" in termo or "+2" in termo:
-            regra_entrega = cfg.get("nova_data_entrega", {})
+            sem_gap = geral_cfg.get("semanas_entre_producao_e_entrega", 1)
+            sem_max = geral_cfg.get("semanas_maximo_sem_autorizacao", 2)
+            sem_aut = geral_cfg.get("semanas_autonomia_pcp", 3)
+            sem_antes = geral_cfg.get("semanas_antes_entrega_cliente", 2)
             return {
                 "sucesso": True,
                 "regra": "nova_data_entrega",
-                "titulo": "Regra de Negociação de Nova Data de Entrega (+1 até +2 semanas)",
+                "titulo": f"Regra de Negociação de Nova Data de Entrega (+{sem_gap} até +{sem_max} semanas)",
                 "explicacao": (
-                    "Quando o cronograma aponta atraso, a nova semana sugerida para o Comercial "
-                    "é a semana de término da produção + 1 semana (buffer de expedição). "
-                    "Até +2 semanas em relação à entrega original do cliente, a aprovação é automática. "
-                    "Se ultrapassar 2 semanas de atraso, o veredito exige autorização expressa do gestor."
+                    f"Quando o cronograma aponta atraso, a nova semana sugerida para o Comercial "
+                    f"é a semana de término da produção + {sem_gap} semana(s) (buffer de expedição). "
+                    f"Até +{sem_max} semanas em relação ao alvo ({sem_antes} semanas antes da entrega), "
+                    f"a decisão fica na margem do PCP (autonomia de antecipação: {sem_aut} semanas). "
+                    f"Se ultrapassar {sem_max} semanas de atraso, o veredito exige autorização expressa do gestor."
                 ),
-                "parametros": regra_entrega,
+                "parametros": {
+                    "semanas_entre_producao_e_entrega": sem_gap,
+                    "semanas_maximo_sem_autorizacao": sem_max,
+                    "semanas_autonomia_pcp": sem_aut,
+                    "semanas_antes_entrega_cliente": sem_antes,
+                },
             }
 
         if "capacidade" in termo or "limite" in termo or "80k" in termo:
             cap_cfg = cfg.get("capacidade", {})
+            limite_cfg = int(cap_cfg.get("limite_total_semana", 80000))
+            limite_fmt = f"{limite_cfg:,}".replace(",", ".")
             return {
                 "sucesso": True,
                 "regra": "capacidade",
-                "titulo": "Capacidade Operacional Semanal (80.000 peças/semana)",
+                "titulo": f"Capacidade Operacional Semanal ({limite_fmt} peças/semana)",
                 "explicacao": (
-                    "A fábrica tem capacidade nominal de 80.000 peças por semana (todas as famílias somadas). "
+                    f"A fábrica tem capacidade nominal de {limite_fmt} peças por semana (todas as famílias somadas). "
                     "Se um novo pedido couber dentro da folga da semana alvo, a aprovação é imediata. "
                     "Caso contrário, a engine busca a primeira semana futura com folga disponível."
                 ),
@@ -692,7 +760,7 @@ def explicar_regra(nome: str) -> dict:
             }
 
         if "quebra" in termo or "buffer" in termo:
-            buffer_pct = cfg.get("geral", {}).get("buffer_pecas_pct", 5)
+            buffer_pct = geral_cfg.get("buffer_producao_pct", 5)
             return {
                 "sucesso": True,
                 "regra": "quebra_producao",
@@ -701,7 +769,7 @@ def explicar_regra(nome: str) -> dict:
                     f"Aplica acréscimo de {buffer_pct}% sobre a quantidade do pedido para compensar perdas de processo, "
                     "arredondando para cima para definir a quantidade da Ordem de Fabricação (OF)."
                 ),
-                "parametros": {"buffer_pecas_pct": buffer_pct},
+                "parametros": {"buffer_producao_pct": buffer_pct},
             }
 
         return {

@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 from datetime import date
 from typing import Any, Dict, List, Optional, Union
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from engine.models import ResultadoAnalise, CapacidadeSemanal
 from engine.contexto import ContextoPedido
@@ -22,13 +22,31 @@ class OverridesSimulacao(BaseModel):
     Schema de validação para parâmetros de simulação de cenário.
     Guardrail: overrides de dias aceitam apenas valores entre 0 e 60.
     """
+    model_config = ConfigDict(extra="forbid")
+
     lead_times: Optional[Dict[str, Any]] = None
-    calendario_extra: Optional[List[Dict[str, Any]]] = None
     quebra_pct: Optional[float] = None
     qtde_por_cor: Optional[Dict[str, float]] = None
-    semana_alvo: Optional[int] = None
-    semana_fim_producao: Optional[Any] = None
     ignorar_capacidade: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def rejeitar_campos_nao_suportados(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            nao_suportados = [
+                k for k in ("calendario_extra", "semana_alvo", "semana_fim_producao")
+                if k in data and data[k] is not None
+            ]
+            if nao_suportados:
+                raise ValueError(
+                    f"Parâmetro(s) de simulação não suportado(s): {', '.join(nao_suportados)}."
+                )
+            # Remove chaves com valor None para não falhar em extra="forbid"
+            return {
+                k: v for k, v in data.items()
+                if k not in ("calendario_extra", "semana_alvo", "semana_fim_producao")
+            }
+        return data
 
     @field_validator("lead_times")
     @classmethod
@@ -86,11 +104,8 @@ def simular(
 
     tem_overrides = bool(
         ov.lead_times
-        or ov.calendario_extra
         or (ov.quebra_pct is not None)
         or ov.qtde_por_cor
-        or ov.semana_alvo
-        or ov.semana_fim_producao
         or ov.ignorar_capacidade
     )
 
@@ -100,7 +115,7 @@ def simular(
 
     # Aplicação de overrides
     if ov.quebra_pct is not None:
-        cfg.setdefault("geral", {})["buffer_pecas_pct"] = float(ov.quebra_pct)
+        cfg.setdefault("geral", {})["buffer_producao_pct"] = float(ov.quebra_pct)
 
     if ov.qtde_por_cor:
         for linha in ctx_work.pedido.linhas:

@@ -218,6 +218,8 @@ def test_explicar_regra():
     res1 = explicar_regra("nova_data_entrega")
     assert res1["sucesso"] is True
     assert "+1 até +2" in res1["titulo"]
+    assert res1["parametros"]["semanas_entre_producao_e_entrega"] == 1
+    assert res1["parametros"]["semanas_maximo_sem_autorizacao"] == 2
 
     res2 = explicar_regra("capacidade")
     assert res2["sucesso"] is True
@@ -226,3 +228,119 @@ def test_explicar_regra():
     res3 = explicar_regra("lead_times")
     assert res3["sucesso"] is True
     assert "Duração das Etapas" in res3["titulo"]
+
+    res4 = explicar_regra("quebra")
+    assert res4["sucesso"] is True
+    assert "buffer_producao_pct" in res4["parametros"]
+
+
+def test_consultar_estoque_usa_parametros_oficiais_mrp():
+    with patch("llm.ferramentas.ExciaAPIClient", autospec=True) as cl_cls:
+        cl_cls.return_value.get.return_value = [
+            {"codigo": "01001001", "cor": "0001", "desc_cor": "ROSA", "quantidade": 250.0}
+        ]
+        res = consultar_estoque("01001001", cod_cor="0001")
+        assert res["sucesso"] is True
+        assert res["saldo_total"] == 250.0
+        cl_cls.return_value.get.assert_called_once_with(
+            "Estoque", params={"codigo": "01001001", "tipo": "M", "cor": "0001"}
+        )
+
+
+def test_consultar_capacidade_passa_cfg_e_le_limite():
+    with patch("llm.ferramentas.CapacidadeAdapter", autospec=True) as cap_cls, \
+         patch("llm.ferramentas._carregar_regras_cfg", autospec=True, return_value={"capacidade": {"limite_total_semana": 50000}}):
+        cap_cls.return_value.buscar_capacidade.return_value = CapacidadeSemanal(
+            periodos={2645: 40000, 2646: 55000}
+        )
+        res = consultar_capacidade(2645, 2646)
+        assert res["sucesso"] is True
+        assert res["limite_semanal"] == 50000
+        assert res["total_semanas_estouradas"] == 1
+        cap_cls.return_value.buscar_capacidade.assert_called_once_with(
+            cfg={"capacidade": {"limite_total_semana": 50000}}
+        )
+
+
+def test_simulacao_quebra_pct_e_rejeita_campos_nao_suportados():
+    from engine.simulacao import OverridesSimulacao, simular
+    from engine.contexto import ContextoPedido
+    from engine.models import Pedido, LinhaPedido
+
+    for campo, val in [
+        ("semana_alvo", 2645),
+        ("semana_fim_producao", 2646),
+        ("calendario_extra", [{"data": "2026-10-12"}]),
+    ]:
+        with pytest.raises(ValueError, match="não suportado"):
+            OverridesSimulacao(**{campo: val})
+
+    linha = LinhaPedido(
+        ordem="1",
+        codigo="01463009",
+        descricao="VESTIDO MEIA MALHA",
+        cor="0001",
+        desc_cor="ROSA",
+        grade={"P": 100.0},
+        qtde_total=100.0,
+    )
+    linha.fases_dinamicas = ["CORTE"]
+    ped = Pedido(
+        numero="107487",
+        ped_cliente="CLI",
+        emissao=date(2026, 9, 1),
+        entrega=date(2026, 11, 20),
+        cliente="CLI",
+        colecao="VERAO",
+        linhas=[linha],
+    )
+    from llm.ferramentas import _carregar_regras_cfg
+    ctx = ContextoPedido(
+        numero_pedido="107487",
+        pedido=ped,
+        mrp=[],
+        capacidade_semanal=CapacidadeSemanal(periodos={}),
+        parametros=_carregar_regras_cfg(),
+        lead_times={"CORTE": (3, 3)},
+    )
+    res = simular(ctx, {"quebra_pct": 20.0})
+    assert res.pedidos[0].qtd_of == 120
+
+
+def test_montar_cronograma_multiplas_linhas():
+    from engine.contexto import ContextoPedido
+    from engine.models import Pedido, LinhaPedido
+
+    l1 = LinhaPedido(ordem="1", codigo="ART1", descricao="VESTIDO", cor="0001", desc_cor="ROSA", grade={"P": 50.0}, qtde_total=50.0)
+    l1.fases_dinamicas = ["CORTE"]
+    l2 = LinhaPedido(ordem="2", codigo="ART2", descricao="CONJUNTO", cor="0002", desc_cor="AZUL", grade={"P": 50.0}, qtde_total=50.0)
+    l2.fases_dinamicas = ["CORTE"]
+    ped = Pedido(
+        numero="88888",
+        ped_cliente="CLI",
+        emissao=date(2026, 9, 1),
+        entrega=date(2026, 11, 20),
+        cliente="CLI",
+        colecao="VERAO",
+        linhas=[l1, l2],
+    )
+    from llm.ferramentas import _carregar_regras_cfg
+    ctx = ContextoPedido(
+        numero_pedido="88888",
+        pedido=ped,
+        mrp=[],
+        capacidade_semanal=CapacidadeSemanal(periodos={}),
+        parametros=_carregar_regras_cfg(),
+    )
+    with patch("llm.ferramentas.carregar_contexto", autospec=True, return_value=ctx):
+        res_todas = montar_cronograma("88888", {"CORTE": 3})
+        assert res_todas["sucesso"] is True
+        assert res_todas["multiplas_linhas"] is True
+        assert res_todas["total_linhas"] == 2
+        assert len(res_todas["resultados_por_linha"]) == 2
+        assert "2 linhas/artigos" in res_todas["aviso"]
+
+        res_art2 = montar_cronograma("88888", {"CORTE": 3}, codigo_artigo="ART2")
+        assert res_art2["sucesso"] is True
+        assert res_art2["artigo"] == "ART2"
+        assert "multiplas_linhas" not in res_art2

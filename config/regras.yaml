@@ -98,4 +98,8 @@ chat:
   max_iterations: 10
   timeout_turno_segundos: 90
 
+ofs:
+  emissao_padrao: "01/01/2025"
+  situacao_padrao: "P"
+
 

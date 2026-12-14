@@ -557,6 +557,15 @@
   </div>
 
   <script>
+    function esc(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     let SESSION_ID = localStorage.getItem('copiloto_session_id') || '';
 
     let estaProcessando = false;
@@ -627,7 +636,7 @@
             SESSION_ID = '';
             localStorage.removeItem('copiloto_session_id');
           }
-          bolhaAssistente.corpo.innerHTML = `<span style="color:var(--red)">❌ ${inicioData.erro || 'Falha ao iniciar processamento.'}</span>`;
+          bolhaAssistente.corpo.innerHTML = `<span style="color:var(--red)">❌ ${esc(inicioData.erro || 'Falha ao iniciar processamento.')}</span>`;
           finalizarEnvio();
           return;
         }
@@ -675,7 +684,7 @@
           const payload = JSON.parse(e.data);
           eventSource.close();
           bolhaAssistente.statusPill.style.display = 'none';
-          bolhaAssistente.corpo.innerHTML += `<div style="color:var(--red);margin-top:8px;">⚠️ ${payload.erro}</div>`;
+          bolhaAssistente.corpo.innerHTML += `<div style="color:var(--red);margin-top:8px;">⚠️ ${esc(payload.erro)}</div>`;
           finalizarEnvio();
         });
 
@@ -685,7 +694,7 @@
         };
 
       } catch (err) {
-        bolhaAssistente.corpo.innerHTML = `<span style="color:var(--red)">❌ Erro de comunicação com o servidor: ${err.message}</span>`;
+        bolhaAssistente.corpo.innerHTML = `<span style="color:var(--red)">❌ Erro de comunicação com o servidor: ${esc(err.message)}</span>`;
         finalizarEnvio();
       }
     }
@@ -773,11 +782,14 @@
         resultado.faltantes.forEach(setor => {
           const sug = (resultado.sugestoes && resultado.sugestoes[setor]) || { dias_min: 1, dias_max: 1, origem: 'sem_sugestao' };
           const origemLbl = sug.origem === 'ultimo_confirmado' ? '✓ Histórico' : sug.origem === 'generico' ? 'Padrão' : 'Sem sugestão';
+          const setorEsc = esc(setor);
+          const minEsc = esc(sug.dias_min);
+          const maxEsc = esc(sug.dias_max);
           rowsHtml += `
-            <div class="leadtime-row" data-setor="${setor}">
-              <div><b>${setor}</b> <span style="font-size:10.5px;color:var(--text-muted)">(${origemLbl})</span></div>
-              <div><input type="number" min="0" max="60" class="input-dias input-min" value="${sug.dias_min}" placeholder="Min"></div>
-              <div><input type="number" min="0" max="60" class="input-dias input-max" value="${sug.dias_max}" placeholder="Max"></div>
+            <div class="leadtime-row" data-setor="${setorEsc}">
+              <div><b>${setorEsc}</b> <span style="font-size:10.5px;color:var(--text-muted)">(${esc(origemLbl)})</span></div>
+              <div><input type="number" min="0" max="60" class="input-dias input-min" value="${minEsc}" placeholder="Min"></div>
+              <div><input type="number" min="0" max="60" class="input-dias input-max" value="${maxEsc}" placeholder="Max"></div>
               <div style="font-size:11px;color:var(--text-muted);text-align:right">dias úteis</div>
             </div>
           `;
@@ -801,14 +813,17 @@
         divCard.className = 'card-janela';
 
         const veredito = resultado.veredito || 'AMARELO';
-        const semW = resultado.semana_w || '—';
-        const semZ = resultado.semana_z || '—';
-        const eJanela = semW !== semZ;
+        const vereditoEsc = esc(veredito);
+        const semW = esc(resultado.semana_w || '—');
+        const semZ = esc(resultado.semana_z || '—');
+        const eJanela = resultado.semana_w !== resultado.semana_z;
+        const dataFimOtimista = esc(resultado.cronograma_otimista?.data_fim || '—');
+        const dataFimPessimista = esc(resultado.cronograma_pessimista?.data_fim || '—');
 
         divCard.innerHTML = `
           <div class="card-janela-header">
-            <div class="card-janela-badge ${veredito}">
-              ${veredito === 'VERDE' ? '✅' : veredito === 'AMARELO' ? '⚠️' : '❌'} VEREDITO: ${veredito}
+            <div class="card-janela-badge ${vereditoEsc}">
+              ${veredito === 'VERDE' ? '✅' : veredito === 'AMARELO' ? '⚠️' : '❌'} VEREDITO: ${vereditoEsc}
             </div>
             <span style="font-size:12px;color:var(--text-muted);font-weight:600">
               ${eJanela ? `Janela de Produção: Sem. ${semW} a ${semZ}` : `Produção na Sem. ${semW}`}
@@ -818,18 +833,18 @@
             <div class="janela-destaque">
               <div class="janela-item">
                 <div class="lbl">Cenário Otimista (Min)</div>
-                <div class="val">Semana ${semW} <span>(Término: ${resultado.cronograma_otimista?.termino || '—'})</span></div>
+                <div class="val">Semana ${semW} <span>(Término: ${dataFimOtimista})</span></div>
               </div>
               <div class="janela-item">
                 <div class="lbl">Cenário Pessimista (Max)</div>
-                <div class="val">Semana ${semZ} <span>(Término: ${resultado.cronograma_pessimista?.termino || '—'})</span></div>
+                <div class="val">Semana ${semZ} <span>(Término: ${dataFimPessimista})</span></div>
               </div>
             </div>
             ${resultado.motivos && resultado.motivos.length > 0 ? `
               <div style="font-size:12px;margin-top:6px;color:var(--text)">
                 <b>Motivos da Engine:</b>
                 <ul style="margin:4px 0 0 16px;">
-                  ${resultado.motivos.map(m => `<li>${m}</li>`).join('')}
+                  ${resultado.motivos.map(m => `<li>${esc(m)}</li>`).join('')}
                 </ul>
               </div>
             ` : ''}
@@ -878,10 +893,10 @@
         item.className = 'ferramenta-item';
         item.innerHTML = `
           <div class="ferramenta-header">
-            <span>⚙️ ${f.nome}</span>
-            <span class="ferramenta-tempo">${f.tempo_ms != null ? f.tempo_ms + 'ms' : ''}</span>
+            <span>⚙️ ${esc(f.nome)}</span>
+            <span class="ferramenta-tempo">${f.tempo_ms != null ? esc(f.tempo_ms) + 'ms' : ''}</span>
           </div>
-          <div class="ferramenta-args">Parâmetros: ${JSON.stringify(f.args)}</div>
+          <div class="ferramenta-args">Parâmetros: ${esc(JSON.stringify(f.args))}</div>
         `;
         corpo.appendChild(item);
       });
@@ -891,7 +906,7 @@
         tokensInfo.style.fontSize = '11px';
         tokensInfo.style.color = 'var(--text-muted)';
         tokensInfo.style.marginTop = '4px';
-        tokensInfo.innerHTML = `📊 <b>Tokens:</b> Entrada: ${tokens.entrada} | Saída: ${tokens.saida} | Cache Lido: ${tokens.cache_leitura || 0}`;
+        tokensInfo.innerHTML = `📊 <b>Tokens:</b> Entrada: ${esc(tokens.entrada)} | Saída: ${esc(tokens.saida)} | Cache Lido: ${esc(tokens.cache_leitura || 0)}`;
         corpo.appendChild(tokensInfo);
       }
 
