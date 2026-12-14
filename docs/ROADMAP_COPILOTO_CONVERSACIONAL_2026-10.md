@@ -879,3 +879,40 @@ PASSO 7 — Teste com o modelo real (na VM, com chave e VPN)
    recalcular; recusa o que está fora de escopo; mostra janela W≠Z com faixas largas.
 3. No push, reportar o que foi provado, com o caminho dos arquivos de resultado, e o que ficou de fora.
 ```
+
+---
+
+## 13. Revisão do Bloco 3.1 (commits `7e55d70`..`9c24878`, master `4a35189`, 14/12/2026) — Passos 1 a 6 aprovados
+
+Diff real lido e provas refeitas contra o código novo, sem chamar o modelo nem o Excia (servidor Anthropic
+simulado e adaptadores simulados). Suíte: 150 de 152 aqui; as 2 falhas exigem credenciais do Excia (ver item 1
+abaixo). O Antigravity relatou 152 de 152 na VM.
+
+**Provado:**
+- Passo 1: sem login, `/chat` dá 303 e as demais rotas 401. Usuário comum em `chat-uso` dá 403, admin 200.
+  `session_id` é gerado no servidor; outro usuário lendo, limpando ou escrevendo na sessão recebe 404;
+  `sessao_padrao` deixou de existir; modelo fora da lista dá 400.
+- Passo 2: sem nenhuma etapa informada, a ferramenta devolve `pendente` com as 3 etapas e as sugestões
+  listadas; só `CORTE` informado devolve `pendente` com as outras duas; tudo informado devolve `ok`, sem
+  `lead_time_sugerido_nao_confirmado`.
+- Passo 3: com faixas largas, W=2702 e Z=2709 (antes eram iguais). AMARELO quando W <= alvo < Z; VERMELHO
+  quando o alvo é anterior a W; com capacidade lotada, VERMELHO (nunca rebaixa a AMARELO); faixas pontuais
+  dão W == Z; pedido com 2 linhas devolve `multiplas_linhas`.
+- Passo 4: a mensagem do usuário vai uma vez; tokens somados (2500 e 50 num turno de 2 chamadas, antes 1500
+  e 20); o laço para em 10 chamadas; com 25 turnos a lista começa por `user`; `confirmar_lead_time` recusa
+  valores que não estão na mensagem do analista e aceita os que estão.
+- Passo 5: `consultar_capacidade` passa o `cfg` e lê o limite da configuração; `consultar_estoque` usa
+  `codigo`, `tipo` e `cor`; overrides não suportados dão erro explícito; `quebra_pct` grava a chave certa;
+  `listar_ofs` lê a configuração; a UI lê `data_fim` e escapa o conteúdo com `esc()`.
+- Passo 6: escopo fechado no prompt; NOTES.md e README.md sem as afirmações de custo medido.
+
+**Pendentes (não bloqueiam o merge, bloqueiam o deploy do chat):**
+1. `test_equivalencia_analisar_pedido_e_simular_contexto` deixou de ser isolado: o `orquestrador` cria os
+   adaptadores reais e o `patch` do teste não os alcança. Passa na VM só porque lá há credenciais (e
+   possivelmente chamando o Excia de verdade). Corrigir fazendo o teste simular `engine.orquestrador.*`.
+2. O limite por IP vê o IP do nginx (o uvicorn roda sem `--proxy-headers`), então vale para todos juntos.
+3. No limite de 10 iterações o usuário recebe resposta vazia com `sucesso: true`; devolver uma mensagem.
+4. A trava de `confirmar_lead_time` confere que os números aparecem na mensagem, não que são do setor certo.
+5. Passo 5.2 e Passo 7 (testes reais com o modelo e o Excia) não foram executados: faltam a chave da
+   Anthropic na VM e a confirmação do token do Excia. O teste na VM passou, o que sugere que o token funciona
+   e que o 401 relatado veio da chamada manual do Antigravity; conferir com o cliente do projeto.
