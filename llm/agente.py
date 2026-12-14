@@ -189,7 +189,7 @@ def _detectar_e_atualizar_pedido_ativo(session_id: str, chamadas: list, db_path=
 def executar_turno_chat(
     session_id: str,
     mensagem_usuario: str,
-    usuario: str = "analista",
+    usuario: str,
     modelo: Optional[str] = None,
     timeout: float = TIMEOUT_TURNO_SEGUNDOS,
     db_path: Optional[Union[Path, str]] = None,
@@ -344,7 +344,7 @@ def executar_turno_chat(
 def transmitir_turno_chat(
     session_id: str,
     mensagem_usuario: str,
-    usuario: str = "analista",
+    usuario: str,
     modelo: Optional[str] = None,
     timeout: float = TIMEOUT_TURNO_SEGUNDOS,
     db_path: Optional[Union[Path, str]] = None,

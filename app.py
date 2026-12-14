@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import webbrowser
 from datetime import date
 from pathlib import Path
@@ -22,7 +23,13 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from llm.agente import transmitir_turno_chat, executar_turno_chat, MODELO_PADRAO
-from llm.persistencia_chat import obter_historico, limpar_historico, obter_relatorio_uso
+from llm.persistencia_chat import (
+    obter_historico,
+    limpar_historico,
+    obter_relatorio_uso,
+    obter_sessao,
+    obter_ou_criar_sessao,
+)
 
 # ── Imports internos ────────────────────────────────────────────────────────
 from parsers.validacao import identificar_tipo, Identificacao
@@ -478,12 +485,32 @@ async def api_admin_save_calendario(request: Request):
 
 
 # ── Rotas do Copiloto Conversacional (Chat com IA) ──────────────────────────
-_CHAT_STREAM_QUEUES: dict[str, queue.Queue] = {}
+MODELOS_PERMITIDOS = {"claude-opus-5-5", "claude-sonnet-5-5"}
+CHAT_STREAM_TTL_SEGUNDOS = 120.0
+_CHAT_STREAM_QUEUES: dict[str, dict] = {}
+_CHAT_SESSOES_ATIVAS: set[str] = set()
+_CHAT_LOCK = threading.Lock()
+
+
+def _limpar_streams_expirados(agora: Optional[float] = None) -> int:
+    """Remove filas de stream não abertas cujo TTL expirou."""
+    t_agora = time.monotonic() if agora is None else agora
+    expirados = []
+    with _CHAT_LOCK:
+        for sid, entry in _CHAT_STREAM_QUEUES.items():
+            if not entry.get("aberto") and (t_agora - entry.get("criado_em", 0.0)) > CHAT_STREAM_TTL_SEGUNDOS:
+                expirados.append(sid)
+        for sid in expirados:
+            _CHAT_STREAM_QUEUES.pop(sid, None)
+    return len(expirados)
 
 
 @app.get("/chat", response_class=HTMLResponse)
 async def chat_page(request: Request):
-    """Serve a interface do copiloto conversacional."""
+    """Serve a interface do copiloto conversacional apenas para usuários autenticados."""
+    user = obter_usuario_logado(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
     chat_html = BASE_DIR / "ui" / "chat.html"
     if chat_html.exists():
         return HTMLResponse(content=chat_html.read_text(encoding="utf-8"))
@@ -498,7 +525,22 @@ async def chat_enviar_mensagem(request: Request):
     Retorna o stream_id para ser consumido via GET /chat/stream/{stream_id}.
     """
     user = obter_usuario_logado(request)
-    username = user.get("username", "analista") if user else "analista"
+    if not user:
+        return JSONResponse(
+            status_code=401,
+            content={"ok": False, "erro": "Sessão expirada ou não autenticada. Faça login novamente."},
+        )
+
+    username = user["username"]
+    ip_cliente = request.client.host if request.client else "127.0.0.1"
+
+    permitido_ip, msg_rate_ip = verificar_rate_limit(f"chat:ip:{ip_cliente}", limite_por_minuto=30)
+    if not permitido_ip:
+        return JSONResponse(status_code=429, content={"ok": False, "erro": msg_rate_ip})
+
+    permitido_user, msg_rate_user = verificar_rate_limit(f"chat:user:{username}", limite_por_minuto=20)
+    if not permitido_user:
+        return JSONResponse(status_code=429, content={"ok": False, "erro": msg_rate_user})
 
     try:
         dados = await request.json()
@@ -506,15 +548,39 @@ async def chat_enviar_mensagem(request: Request):
         dados = {}
 
     mensagem = str(dados.get("mensagem", "")).strip()
-    session_id = str(dados.get("session_id", "")).strip() or "sessao_padrao"
-    modelo = dados.get("modelo") or MODELO_PADRAO
-
     if not mensagem:
         return JSONResponse(status_code=400, content={"ok": False, "erro": "Mensagem não informada."})
 
-    stream_id = str(uuid.uuid4())
-    q = queue.Queue()
-    _CHAT_STREAM_QUEUES[stream_id] = q
+    modelo = dados.get("modelo") or MODELO_PADRAO
+    if modelo not in MODELOS_PERMITIDOS:
+        return JSONResponse(status_code=400, content={"ok": False, "erro": f"Modelo não permitido: {modelo}"})
+
+    session_id_req = str(dados.get("session_id") or "").strip()
+    if session_id_req:
+        sessao = obter_sessao(session_id_req)
+        if sessao is None or sessao.get("usuario") != username:
+            return JSONResponse(status_code=404, content={"ok": False, "erro": "Sessão não encontrada."})
+        session_id = session_id_req
+    else:
+        session_id = str(uuid.uuid4())
+        obter_ou_criar_sessao(session_id, usuario=username)
+
+    _limpar_streams_expirados()
+    with _CHAT_LOCK:
+        if session_id in _CHAT_SESSOES_ATIVAS:
+            return JSONResponse(
+                status_code=409,
+                content={"ok": False, "erro": "Já existe um turno em andamento para esta sessão."},
+            )
+        _CHAT_SESSOES_ATIVAS.add(session_id)
+        stream_id = str(uuid.uuid4())
+        q = queue.Queue()
+        _CHAT_STREAM_QUEUES[stream_id] = {
+            "queue": q,
+            "usuario": username,
+            "criado_em": time.monotonic(),
+            "aberto": False,
+        }
 
     def _trabalhador():
         try:
@@ -529,17 +595,30 @@ async def chat_enviar_mensagem(request: Request):
             q.put({"tipo": "erro", "erro": str(exc)})
         finally:
             q.put({"tipo": "done"})
+            with _CHAT_LOCK:
+                _CHAT_SESSOES_ATIVAS.discard(session_id)
 
     threading.Thread(target=_trabalhador, daemon=True).start()
     return JSONResponse(content={"ok": True, "stream_id": stream_id, "session_id": session_id})
 
 
 @app.get("/chat/stream/{stream_id}")
-async def chat_stream_endpoint(stream_id: str):
+async def chat_stream_endpoint(request: Request, stream_id: str):
     """Endpoint de Server-Sent Events (SSE) que transmite a resposta do Copiloto em tempo real."""
-    q = _CHAT_STREAM_QUEUES.get(stream_id)
-    if not q:
-        return JSONResponse(status_code=404, content={"ok": False, "erro": "Stream não encontrado ou já finalizado."})
+    user = obter_usuario_logado(request)
+    if not user:
+        return JSONResponse(
+            status_code=401,
+            content={"ok": False, "erro": "Sessão expirada ou não autenticada. Faça login novamente."},
+        )
+
+    _limpar_streams_expirados()
+    with _CHAT_LOCK:
+        entry = _CHAT_STREAM_QUEUES.get(stream_id)
+        if not entry or entry.get("usuario") != user["username"]:
+            return JSONResponse(status_code=404, content={"ok": False, "erro": "Stream não encontrado ou já finalizado."})
+        entry["aberto"] = True
+        q = entry["queue"]
 
     def _event_generator():
         try:
@@ -557,7 +636,8 @@ async def chat_stream_endpoint(stream_id: str):
                 payload = json.dumps(evento, ensure_ascii=False)
                 yield f"event: {tipo}\ndata: {payload}\n\n"
         finally:
-            _CHAT_STREAM_QUEUES.pop(stream_id, None)
+            with _CHAT_LOCK:
+                _CHAT_STREAM_QUEUES.pop(stream_id, None)
 
     return StreamingResponse(
         _event_generator(),
@@ -571,27 +651,55 @@ async def chat_stream_endpoint(stream_id: str):
 
 
 @app.get("/chat/historico")
-async def chat_obter_historico(request: Request, session_id: str = "sessao_padrao"):
+async def chat_obter_historico(request: Request, session_id: Optional[str] = None):
     """Retorna o histórico das últimas 40 mensagens de uma sessão."""
-    historico = obter_historico(session_id)
-    return JSONResponse(content={"ok": True, "session_id": session_id, "mensagens": historico})
+    user = obter_usuario_logado(request)
+    if not user:
+        return JSONResponse(
+            status_code=401,
+            content={"ok": False, "erro": "Sessão expirada ou não autenticada. Faça login novamente."},
+        )
+    s_id = str(session_id or "").strip()
+    if not s_id:
+        return JSONResponse(status_code=400, content={"ok": False, "erro": "session_id não informado."})
+    sessao = obter_sessao(s_id)
+    if sessao is None or sessao.get("usuario") != user["username"]:
+        return JSONResponse(status_code=404, content={"ok": False, "erro": "Sessão não encontrada."})
+    historico = obter_historico(s_id)
+    return JSONResponse(content={"ok": True, "session_id": s_id, "mensagens": historico})
 
 
 @app.post("/chat/limpar")
 async def chat_limpar_historico(request: Request):
     """Limpa o histórico de uma sessão."""
+    user = obter_usuario_logado(request)
+    if not user:
+        return JSONResponse(
+            status_code=401,
+            content={"ok": False, "erro": "Sessão expirada ou não autenticada. Faça login novamente."},
+        )
     try:
         dados = await request.json()
     except Exception:
         dados = {}
-    session_id = str(dados.get("session_id", "")).strip() or "sessao_padrao"
-    limpar_historico(session_id)
+    s_id = str(dados.get("session_id") or "").strip()
+    if not s_id:
+        return JSONResponse(status_code=400, content={"ok": False, "erro": "session_id não informado."})
+    sessao = obter_sessao(s_id)
+    if sessao is None or sessao.get("usuario") != user["username"]:
+        return JSONResponse(status_code=404, content={"ok": False, "erro": "Sessão não encontrada."})
+    limpar_historico(s_id)
     return JSONResponse(content={"ok": True, "mensagem": "Histórico limpo com sucesso."})
 
 
 @app.get("/api/admin/chat-uso")
 async def api_admin_chat_uso(request: Request):
     """Retorna os dados consolidados de consumo de tokens e custos diários do Copiloto."""
+    user = obter_usuario_logado(request)
+    if not user:
+        return JSONResponse(status_code=401, content={"ok": False, "mensagem": "Não autenticado."})
+    if user.get("role") != "admin":
+        return JSONResponse(status_code=403, content={"ok": False, "mensagem": "Acesso negado."})
     uso = obter_relatorio_uso()
     return JSONResponse(content={"ok": True, "uso": uso})
 

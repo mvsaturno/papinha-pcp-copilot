@@ -117,14 +117,33 @@ def inicializar_db_chat(db_path: Optional[Union[Path, str]] = None) -> None:
         conn.commit()
 
 
+def obter_sessao(
+    session_id: str,
+    db_path: Optional[Union[Path, str]] = None,
+) -> Optional[dict]:
+    """Retorna dados da sessão se existir, ou None caso contrário."""
+    inicializar_db_chat(db_path)
+    s_id = str(session_id).strip()
+    if not s_id:
+        return None
+    with _get_connection(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM chat_sessoes WHERE session_id = ?", (s_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
 def obter_ou_criar_sessao(
     session_id: str,
-    usuario: str = "analista",
+    usuario: str,
     db_path: Optional[Union[Path, str]] = None,
 ) -> dict:
     """Retorna dados da sessão ativa ou cria uma nova se inexistente."""
     inicializar_db_chat(db_path)
     s_id = str(session_id).strip()
+    u = str(usuario).strip()
+    if not u:
+        raise ValueError("Usuário é obrigatório para criar ou acessar sessão.")
     agora_iso = datetime.now().isoformat()
     with _get_connection(db_path) as conn:
         cursor = conn.cursor()
@@ -137,12 +156,12 @@ def obter_ou_criar_sessao(
             INSERT INTO chat_sessoes (session_id, usuario, pedido_ativo, criado_em, atualizado_em)
             VALUES (?, ?, NULL, ?, ?)
             """,
-            (s_id, usuario, agora_iso, agora_iso),
+            (s_id, u, agora_iso, agora_iso),
         )
         conn.commit()
         return {
             "session_id": s_id,
-            "usuario": usuario,
+            "usuario": u,
             "pedido_ativo": None,
             "criado_em": agora_iso,
             "atualizado_em": agora_iso,
@@ -173,8 +192,8 @@ def obter_pedido_ativo(
     db_path: Optional[Union[Path, str]] = None,
 ) -> Optional[str]:
     """Retorna o número do pedido em foco para a sessão, se houver."""
-    sessao = obter_ou_criar_sessao(session_id, db_path=db_path)
-    return sessao.get("pedido_ativo")
+    sessao = obter_sessao(session_id, db_path=db_path)
+    return sessao.get("pedido_ativo") if sessao else None
 
 
 def salvar_mensagem(
@@ -297,7 +316,9 @@ def registrar_uso(
     """Registra agregação diária de tokens e custo por usuário e modelo."""
     inicializar_db_chat(db_path)
     dt_str = (data_registro or date.today()).isoformat()
-    u = str(usuario).strip() or "analista"
+    u = str(usuario).strip()
+    if not u:
+        raise ValueError("Usuário é obrigatório para registrar uso.")
     m = str(modelo).strip()
 
     with _get_connection(db_path) as conn:

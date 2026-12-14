@@ -557,15 +557,20 @@
   </div>
 
   <script>
-    const SESSION_ID = 'sessao_' + (localStorage.getItem('copiloto_session_id') || Math.random().toString(36).substring(2, 10));
-    localStorage.setItem('copiloto_session_id', SESSION_ID.replace('sessao_', ''));
+    let SESSION_ID = localStorage.getItem('copiloto_session_id') || '';
 
     let estaProcessando = false;
 
     // Carrega histórico existente ao abrir a tela
     window.addEventListener('DOMContentLoaded', async () => {
+      if (!SESSION_ID) return;
       try {
-        const resp = await fetch(`/chat/historico?session_id=${SESSION_ID}`);
+        const resp = await fetch(`/chat/historico?session_id=${encodeURIComponent(SESSION_ID)}`);
+        if (resp.status === 404 || resp.status === 400) {
+          SESSION_ID = '';
+          localStorage.removeItem('copiloto_session_id');
+          return;
+        }
         const data = await resp.json();
         if (data.ok && data.mensagens && data.mensagens.length > 0) {
           const feed = document.getElementById('chat-feed');
@@ -610,7 +615,7 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            session_id: SESSION_ID,
+            session_id: SESSION_ID || null,
             mensagem: texto,
             modelo: modeloSelecionado
           })
@@ -618,9 +623,17 @@
         const inicioData = await respInicio.json();
 
         if (!inicioData.ok || !inicioData.stream_id) {
+          if (respInicio.status === 404) {
+            SESSION_ID = '';
+            localStorage.removeItem('copiloto_session_id');
+          }
           bolhaAssistente.corpo.innerHTML = `<span style="color:var(--red)">❌ ${inicioData.erro || 'Falha ao iniciar processamento.'}</span>`;
           finalizarEnvio();
           return;
+        }
+        if (inicioData.session_id) {
+          SESSION_ID = inicioData.session_id;
+          localStorage.setItem('copiloto_session_id', SESSION_ID);
         }
 
         // 2. Conecta ao SSE (GET /chat/stream/{id})
@@ -905,11 +918,13 @@
     async function limparConversa() {
       if (!confirm('Deseja limpar todo o histórico desta conversa?')) return;
       try {
-        await fetch('/chat/limpar', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ session_id: SESSION_ID })
-        });
+        if (SESSION_ID) {
+          await fetch('/chat/limpar', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ session_id: SESSION_ID })
+          });
+        }
         document.getElementById('chat-feed').innerHTML = `
           <div class="msg-wrapper assistant">
             <div class="msg-avatar">🤖</div>
