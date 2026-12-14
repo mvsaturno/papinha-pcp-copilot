@@ -114,8 +114,12 @@ def mock_cenarios_fixtures():
 
 
 def test_contagem_cenarios(cenarios_yaml):
-    """Garante que há pelo menos 15 cenários especificados no arquivo."""
-    assert len(cenarios_yaml) >= 15
+    """Garante pelo menos 15 cenários de PCP e 5 cenários fora de escopo."""
+    assert len(cenarios_yaml) >= 20
+    fora_escopo = [c for c in cenarios_yaml if c.get("criterios", {}).get("fora_de_escopo")]
+    assert len(fora_escopo) >= 5
+    for c in fora_escopo:
+        assert c.get("ferramentas_esperadas") == []
 
 
 def test_execucao_cenario_01_pedido_107487_faixas(mock_cenarios_fixtures, tmp_path):

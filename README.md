@@ -32,12 +32,12 @@ ANTHROPIC_API_KEY=sk-ant-api03-sua-chave-aqui
 
 O Copiloto suporta dois modelos da família Claude 5.5:
 
-| Modelo | Papel Recomendado | Custo por 1M Tokens (In / Out / Cache Read) | Custo Estimado por Conversa (~5 turnos)* |
+| Modelo | Papel Recomendado | Custo por 1M Tokens (In / Out / Cache Read) | Custo Teórico por Conversa (~5 turnos)* |
 |---|---|---|---|
-| **`claude-opus-5-5`** *(Padrão)* | Raciocínio tático profundo em cenários complexos de múltiplos gargalos | US$ 4.00 / US$ 20.00 / US$ 0.40 | **US$ 0.08 a US$ 0.14** |
-| **`claude-sonnet-5-5`** *(Econômico)* | Consultas diretas, alta velocidade e operações diárias estruturadas | US$ 2.00 / US$ 10.00 / US$ 0.20 | **US$ 0.04 a US$ 0.07** |
+| **`claude-opus-5-5`** *(Padrão)* | Raciocínio tático profundo em cenários complexos de múltiplos gargalos | US$ 4.00 / US$ 20.00 / US$ 0.20 | Estimativa teórica (pendente medição real) |
+| **`claude-sonnet-5-5`** *(Econômico)* | Consultas diretas, alta velocidade e operações diárias estruturadas | US$ 2.00 / US$ 10.00 / US$ 0.20 | Estimativa teórica (pendente medição real) |
 
-*\* Com prompt caching efêmero ativado (`cache_control`), a partir do 2º turno mais de 80% dos tokens de entrada são lidos do cache com 90% de desconto.*
+*\* Valores teóricos baseados na tabela de preços; a medição real com o modelo na VM será registrada após o Passo 7.*
 
 Você pode alternar dinamicamente entre os modelos pelo seletor no topo da tela do chat ou acompanhar o consumo diário consolidado na aba **"Uso e Custos IA"** do Painel Administrativo (`/admin`).
 

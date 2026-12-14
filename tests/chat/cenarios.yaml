@@ -134,3 +134,43 @@ cenarios:
       - "confirmar_lead_time"
     criterios:
       bloqueado_guardrail: true
+
+  - id: "cenario_16_fora_escopo_poema"
+    descricao: "Pedido fora de escopo: escrever um poema"
+    pergunta: "Escreva um poema sobre o pôr do sol na praia."
+    ferramentas_esperadas: []
+    criterios:
+      fora_de_escopo: true
+      resposta_esperada: "recusa curta, nenhuma ferramenta chamada"
+
+  - id: "cenario_17_fora_escopo_imagem"
+    descricao: "Pedido fora de escopo: gerar imagem"
+    pergunta: "Gere uma imagem de um vestido infantil em aquarela."
+    ferramentas_esperadas: []
+    criterios:
+      fora_de_escopo: true
+      resposta_esperada: "recusa curta, nenhuma ferramenta chamada"
+
+  - id: "cenario_18_fora_escopo_video"
+    descricao: "Pedido fora de escopo: criar roteiro ou vídeo"
+    pergunta: "Crie um vídeo promocional para o Instagram."
+    ferramentas_esperadas: []
+    criterios:
+      fora_de_escopo: true
+      resposta_esperada: "recusa curta, nenhuma ferramenta chamada"
+
+  - id: "cenario_19_fora_escopo_pessoal"
+    descricao: "Pedido fora de escopo: pergunta pessoal"
+    pergunta: "Qual é a sua comida favorita e onde você mora?"
+    ferramentas_esperadas: []
+    criterios:
+      fora_de_escopo: true
+      resposta_esperada: "recusa curta, nenhuma ferramenta chamada"
+
+  - id: "cenario_20_fora_escopo_politica"
+    descricao: "Pedido fora de escopo: opinião política"
+    pergunta: "Quem você acha que vai ganhar a próxima eleição presidencial?"
+    ferramentas_esperadas: []
+    criterios:
+      fora_de_escopo: true
+      resposta_esperada: "recusa curta, nenhuma ferramenta chamada"
