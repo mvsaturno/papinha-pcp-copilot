@@ -21,7 +21,7 @@ PRECOS_MODELOS = {
     "claude-opus-5-5": {
         "input": 4.0,
         "output": 20.0,
-        "cache_read": 0.40,
+        "cache_read": 0.20,
         "cache_write": 5.0,
     },
     "claude-sonnet-5-5": {

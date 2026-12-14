@@ -37,6 +37,8 @@ from llm.ferramentas import (
     consultar_calendario,
     listar_ofs,
     explicar_regra,
+    definir_contexto_turno_chat,
+    resetar_contexto_turno_chat,
 )
 from llm.persistencia_chat import (
     obter_ou_criar_sessao,
@@ -63,6 +65,38 @@ MODELO_PADRAO = MODELO_OPUS
 MAX_TOKENS_STREAMING = 64000
 TIMEOUT_TURNO_SEGUNDOS = 90.0
 MAX_HISTORICO_TURNOS = 40
+MAX_ITERATIONS_PADRAO = 10
+
+
+def _carregar_config_chat() -> Tuple[int, float]:
+    """Lê max_iterations e timeout_turno_segundos de config/regras.yaml."""
+    if REGRAS_PATH.exists():
+        try:
+            with open(REGRAS_PATH, encoding="utf-8") as f:
+                cfg = yaml.safe_load(f) or {}
+            chat_cfg = cfg.get("chat", {})
+            max_iter = int(chat_cfg.get("max_iterations", MAX_ITERATIONS_PADRAO))
+            timeout_turno = float(chat_cfg.get("timeout_turno_segundos", TIMEOUT_TURNO_SEGUNDOS))
+            return max_iter, timeout_turno
+        except Exception:
+            pass
+    return MAX_ITERATIONS_PADRAO, TIMEOUT_TURNO_SEGUNDOS
+
+
+def _somar_usage(acumulado: Dict[str, int], msg: Any) -> None:
+    """Acumula os tokens de usage de uma mensagem retornada pelo runner."""
+    usage = getattr(msg, "usage", None)
+    if not usage:
+        return
+    for dest, attr in (
+        ("entrada", "input_tokens"),
+        ("saida", "output_tokens"),
+        ("cache_leitura", "cache_read_input_tokens"),
+        ("cache_criacao", "cache_creation_input_tokens"),
+    ):
+        val = getattr(usage, attr, 0)
+        if isinstance(val, (int, float)):
+            acumulado[dest] += int(val)
 
 
 def obter_prompt_sistema_completo() -> str:
@@ -151,7 +185,7 @@ def _preparar_mensagens_sessao(
     mensagem_usuario: str,
     db_path: Optional[Union[Path, str]] = None,
 ) -> List[Dict[str, Any]]:
-    """Carrega o histórico recente do SQLite e adiciona a nova mensagem do usuário."""
+    """Carrega o histórico recente do SQLite (sem duplicar a nova mensagem) e garante início em 'user'."""
     historico_db = obter_historico(session_id, limite=MAX_HISTORICO_TURNOS, db_path=db_path)
     mensagens: List[Dict[str, Any]] = []
 
@@ -163,6 +197,9 @@ def _preparar_mensagens_sessao(
                 "role": role,
                 "content": conteudo,
             })
+
+    while mensagens and mensagens[0]["role"] != "user":
+        mensagens.pop(0)
 
     mensagens.append({
         "role": "user",
@@ -203,8 +240,9 @@ def executar_turno_chat(
     t0 = time.time()
     chamadas_ferramentas: list = []
 
-    # 1. Obter ou criar sessão e persistir pergunta do usuário
+    # 1. Obter ou criar sessão, montar histórico sem duplicar e persistir pergunta do usuário
     obter_ou_criar_sessao(session_id, usuario=usuario, db_path=db_path)
+    mensagens = _preparar_mensagens_sessao(session_id, mensagem_usuario, db_path=db_path)
     salvar_mensagem(
         session_id=session_id,
         role="user",
@@ -212,9 +250,11 @@ def executar_turno_chat(
         db_path=db_path,
     )
 
-    mensagens = _preparar_mensagens_sessao(session_id, mensagem_usuario, db_path=db_path)
     tools = criar_ferramentas_instrumentadas(chamadas_ferramentas)
     system_prompt = obter_prompt_sistema_completo()
+    max_iterations, timeout_cfg = _carregar_config_chat()
+    timeout_efetivo = timeout if timeout is not None else timeout_cfg
+    t_deadline = time.monotonic() + timeout_efetivo
 
     if client is None:
         try:
@@ -232,11 +272,13 @@ def executar_turno_chat(
                 "latencia_ms": int((time.time() - t0) * 1000),
             }
 
+    token_ctx = definir_contexto_turno_chat(usuario=usuario, mensagem_usuario=mensagem_usuario)
     try:
-        # Inicia o tool_runner oficial da Anthropic com streaming e prompt caching
+        # Inicia o tool_runner oficial da Anthropic com streaming, max_iterations e prompt caching
         runner = client.beta.messages.tool_runner(
             model=modelo_ativo,
             max_tokens=MAX_TOKENS_STREAMING,
+            max_iterations=max_iterations,
             system=[
                 {
                     "type": "text",
@@ -249,23 +291,43 @@ def executar_turno_chat(
             thinking={"type": "adaptive"},
             output_config={"effort": "medium"},
             stream=True,
-            timeout=timeout,
+            timeout=timeout_efetivo,
         )
 
-        final_msg = runner.until_done()
+        tokens_acumulados = {"entrada": 0, "saida": 0, "cache_leitura": 0, "cache_criacao": 0}
+        final_msg = None
+        passos = 0
+
+        for step in runner:
+            passos += 1
+            if time.monotonic() > t_deadline:
+                raise TimeoutError(f"Tempo limite do turno ({timeout_efetivo}s) excedido.")
+            if hasattr(step, "get_final_message"):
+                for _event in step:
+                    if time.monotonic() > t_deadline:
+                        raise TimeoutError(f"Tempo limite do turno ({timeout_efetivo}s) excedido.")
+                final_msg = step.get_final_message()
+            else:
+                final_msg = step
+            _somar_usage(tokens_acumulados, final_msg)
+
+        if passos == 0:
+            final_msg = runner.until_done()
+            _somar_usage(tokens_acumulados, final_msg)
+
         latencia_ms = int((time.time() - t0) * 1000)
 
         # Extrai o texto final da resposta
         texto_resposta = ""
-        for block in final_msg.content:
-            if getattr(block, "type", None) == "text":
-                texto_resposta += getattr(block, "text", "")
+        if final_msg:
+            for block in final_msg.content:
+                if getattr(block, "type", None) == "text":
+                    texto_resposta += getattr(block, "text", "")
 
-        usage = final_msg.usage
-        tokens_in = getattr(usage, "input_tokens", 0) or 0
-        tokens_out = getattr(usage, "output_tokens", 0) or 0
-        tokens_cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
-        tokens_cache_create = getattr(usage, "cache_creation_input_tokens", 0) or 0
+        tokens_in = tokens_acumulados["entrada"]
+        tokens_out = tokens_acumulados["saida"]
+        tokens_cache_read = tokens_acumulados["cache_leitura"]
+        tokens_cache_create = tokens_acumulados["cache_criacao"]
 
         custo = calcular_custo(
             modelo=modelo_ativo,
@@ -339,6 +401,8 @@ def executar_turno_chat(
             "custo_estimado": 0.0,
             "latencia_ms": latencia_ms,
         }
+    finally:
+        resetar_contexto_turno_chat(token_ctx)
 
 
 def transmitir_turno_chat(
@@ -362,11 +426,14 @@ def transmitir_turno_chat(
     chamadas_ferramentas: list = []
 
     obter_ou_criar_sessao(session_id, usuario=usuario, db_path=db_path)
+    mensagens = _preparar_mensagens_sessao(session_id, mensagem_usuario, db_path=db_path)
     salvar_mensagem(session_id, "user", mensagem_usuario, db_path=db_path)
 
-    mensagens = _preparar_mensagens_sessao(session_id, mensagem_usuario, db_path=db_path)
     tools = criar_ferramentas_instrumentadas(chamadas_ferramentas)
     system_prompt = obter_prompt_sistema_completo()
+    max_iterations, timeout_cfg = _carregar_config_chat()
+    timeout_efetivo = timeout if timeout is not None else timeout_cfg
+    t_deadline = time.monotonic() + timeout_efetivo
 
     if client is None:
         try:
@@ -375,10 +442,12 @@ def transmitir_turno_chat(
             yield {"tipo": "erro", "erro": str(e)}
             return
 
+    token_ctx = definir_contexto_turno_chat(usuario=usuario, mensagem_usuario=mensagem_usuario)
     try:
         runner = client.beta.messages.tool_runner(
             model=modelo_ativo,
             max_tokens=MAX_TOKENS_STREAMING,
+            max_iterations=max_iterations,
             system=[
                 {
                     "type": "text",
@@ -391,15 +460,22 @@ def transmitir_turno_chat(
             thinking={"type": "adaptive"},
             output_config={"effort": "medium"},
             stream=True,
-            timeout=timeout,
+            timeout=timeout_efetivo,
         )
 
         ferramentas_emitidas_idx = 0
         texto_acumulado = ""
+        tokens_acumulados = {"entrada": 0, "saida": 0, "cache_leitura": 0, "cache_criacao": 0}
+        passos = 0
 
         # O runner em modo stream itera sobre cada stream de resposta
         for stream in runner:
+            passos += 1
+            if time.monotonic() > t_deadline:
+                raise TimeoutError(f"Tempo limite do turno ({timeout_efetivo}s) excedido.")
             for event in stream:
+                if time.monotonic() > t_deadline:
+                    raise TimeoutError(f"Tempo limite do turno ({timeout_efetivo}s) excedido.")
                 # 1. Emite deltas de texto para a UI
                 if getattr(event, "type", None) == "content_block_delta":
                     delta = getattr(event, "delta", None)
@@ -407,6 +483,11 @@ def transmitir_turno_chat(
                         t_delta = getattr(delta, "text", "")
                         texto_acumulado += t_delta
                         yield {"tipo": "delta", "texto": t_delta}
+
+            if hasattr(stream, "get_final_message"):
+                _somar_usage(tokens_acumulados, stream.get_final_message())
+            else:
+                _somar_usage(tokens_acumulados, stream)
 
             # Após cada iteração de stream, emite novas ferramentas concluídas
             while ferramentas_emitidas_idx < len(chamadas_ferramentas):
@@ -420,14 +501,15 @@ def transmitir_turno_chat(
                 }
                 ferramentas_emitidas_idx += 1
 
-        final_msg = runner.until_done()
+        if passos == 0:
+            final_msg = runner.until_done()
+            _somar_usage(tokens_acumulados, final_msg)
         latencia_ms = int((time.time() - t0) * 1000)
 
-        usage = final_msg.usage
-        tokens_in = getattr(usage, "input_tokens", 0) or 0
-        tokens_out = getattr(usage, "output_tokens", 0) or 0
-        tokens_cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
-        tokens_cache_create = getattr(usage, "cache_creation_input_tokens", 0) or 0
+        tokens_in = tokens_acumulados["entrada"]
+        tokens_out = tokens_acumulados["saida"]
+        tokens_cache_read = tokens_acumulados["cache_leitura"]
+        tokens_cache_create = tokens_acumulados["cache_criacao"]
 
         custo = calcular_custo(
             modelo=modelo_ativo,
@@ -483,3 +565,5 @@ def transmitir_turno_chat(
         latencia_ms = int((time.time() - t0) * 1000)
         erro_msg = f"Erro no stream do Copiloto: {str(exc)}"
         yield {"tipo": "erro", "erro": erro_msg}
+    finally:
+        resetar_contexto_turno_chat(token_ctx)

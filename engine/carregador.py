@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 from datetime import datetime, date
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 import yaml
 
 from engine.models import Pedido, LinhaPedido, CapacidadeSemanal, BlocoInsumo
@@ -23,21 +23,9 @@ from api.mrp_adapter import MrpAdapter
 from api.fluxo_adapter import FluxoAdapter
 
 
-def _obter_adapter_cls(nome: str, default_cls):
-    import sys
-    from unittest.mock import Mock, MagicMock
-    orq = sys.modules.get("engine.orquestrador")
-    if orq and hasattr(orq, nome):
-        val = getattr(orq, nome)
-        if isinstance(val, (Mock, MagicMock)) or hasattr(val, "mock_calls"):
-            return val
-    return default_cls
-
-
 # Registra o resolvedor dinâmico para quando uma linha não tiver fases pré-carregadas
 def _resolver_fluxo_api(codigo_artigo: str):
-    fa_cls = _obter_adapter_cls("FluxoAdapter", FluxoAdapter)
-    fa = fa_cls()
+    fa = FluxoAdapter()
     partes = fa.buscar_todas_partes_produto(codigo_artigo)
     fl = fa.buscar_fluxo_do_produto(codigo_artigo) if partes else None
     fases = fa.buscar_fases(fl) if fl else None
@@ -66,6 +54,10 @@ def carregar_contexto(
     numero_pedido: str,
     cfg: Optional[dict] = None,
     forcar_recarga: bool = False,
+    pedido_adapter: Optional[Any] = None,
+    capacidade_adapter: Optional[Any] = None,
+    mrp_adapter: Optional[Any] = None,
+    fluxo_adapter: Optional[Any] = None,
 ) -> ContextoPedido:
     """
     Carrega o snapshot completo do pedido a partir da API da Excia.
@@ -90,7 +82,7 @@ def carregar_contexto(
             cfg = {}
 
     # 3. Buscar Pedido
-    pedido_adapter = _obter_adapter_cls("PedidoAdapter", PedidoAdapter)()
+    pedido_adapter = pedido_adapter or PedidoAdapter()
     pedido = pedido_adapter.buscar_pedido(numero_limpo)
     if not pedido:
         raise ValueError(
@@ -104,7 +96,7 @@ def carregar_contexto(
         )
 
     # 4. Buscar Capacidade
-    cap_adapter = _obter_adapter_cls("CapacidadeAdapter", CapacidadeAdapter)()
+    cap_adapter = capacidade_adapter or CapacidadeAdapter()
     try:
         cap = cap_adapter.buscar_capacidade(cfg=cfg)
     except Exception as e:
@@ -157,7 +149,7 @@ def carregar_contexto(
         )
 
     # 6. Enriquecer linhas com fluxo oficial e partes
-    fluxo_adapter = _obter_adapter_cls("FluxoAdapter", FluxoAdapter)()
+    fluxo_adapter = fluxo_adapter or FluxoAdapter()
     for linha in pedido.linhas:
         if linha.codigo:
             partes = []
@@ -185,7 +177,7 @@ def carregar_contexto(
 
     # 7. Explodir MRP
     try:
-        mrp_adapter = _obter_adapter_cls("MrpAdapter", MrpAdapter)()
+        mrp_adapter = mrp_adapter or MrpAdapter()
         if hasattr(mrp_adapter, "explodir_necessidades"):
             mrp = mrp_adapter.explodir_necessidades(pedido.linhas)
         elif hasattr(mrp_adapter, "explodir_mrp"):

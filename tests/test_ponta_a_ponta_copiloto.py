@@ -124,9 +124,9 @@ def test_fluxo_completo_ponta_a_ponta(mock_ponta_a_ponta, tmp_path):
 
         # 1.3 Analista responde com faixas propositalmente diferentes em 2 etapas:
         # CORTE: 3 a 7 dias, COSTURA: 8 a 15 dias, EMBALAGEM: 2 a 4 dias
-        c1 = confirmar_lead_time(artigo, "CORTE", 3, 7, confirmado_por="alexandre")
-        c2 = confirmar_lead_time(artigo, "COSTURA", 8, 15, confirmado_por="alexandre")
-        c3 = confirmar_lead_time(artigo, "EMBALAGEM", 2, 4, confirmado_por="alexandre")
+        c1 = confirmar_lead_time(artigo, "CORTE", 3, 7)
+        c2 = confirmar_lead_time(artigo, "COSTURA", 8, 15)
+        c3 = confirmar_lead_time(artigo, "EMBALAGEM", 2, 4)
         assert c1["sucesso"] and c2["sucesso"] and c3["sucesso"]
 
         # 1.4 Monta cronograma com as faixas
@@ -161,9 +161,9 @@ def test_fluxo_completo_ponta_a_ponta(mock_ponta_a_ponta, tmp_path):
 
         # 2.2 O analista agora dá uma resposta DIFERENTE e sua resposta prevalece soberana:
         # CORTE: 2 a 2 dias (valor único), COSTURA: 6 a 6 dias
-        c1_nova = confirmar_lead_time(artigo, "CORTE", 2, 2, confirmado_por="alexandre")
-        c2_nova = confirmar_lead_time(artigo, "COSTURA", 6, 6, confirmado_por="alexandre")
-        c3_nova = confirmar_lead_time(artigo, "EMBALAGEM", 1, 1, confirmado_por="alexandre")
+        c1_nova = confirmar_lead_time(artigo, "CORTE", 2, 2)
+        c2_nova = confirmar_lead_time(artigo, "COSTURA", 6, 6)
+        c3_nova = confirmar_lead_time(artigo, "EMBALAGEM", 1, 1)
         assert c1_nova["sucesso"] and c2_nova["sucesso"] and c3_nova["sucesso"]
 
         lts_rodada2 = {

@@ -160,7 +160,7 @@ def test_confirmar_lead_time(tmp_path):
     # Confirmação válida
     db_path = tmp_path / "test_confirm.sqlite"
     with patch("engine.persistencia_lead_time.DEFAULT_DB_PATH", db_path):
-        res = confirmar_lead_time("01463009", "CORTE", 4, 6, confirmado_por="alexandre")
+        res = confirmar_lead_time("01463009", "CORTE", 4, 6)
         assert res["sucesso"] is True
         assert res["dias_min"] == 4
         assert res["dias_max"] == 6

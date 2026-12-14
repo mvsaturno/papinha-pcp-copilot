@@ -7,8 +7,10 @@ estruturado de erros em PT-BR (nunca lançam exceções não tratadas).
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from datetime import date, datetime
 from pathlib import Path
+import re
 from typing import Any, Dict, List, Optional, Union
 import yaml
 from pydantic import BaseModel, Field, field_validator
@@ -319,12 +321,32 @@ def montar_cronograma(
 # 5. confirmar_lead_time
 # ─────────────────────────────────────────────────────────────────────────────
 
+_CTX_TURNO_CHAT: ContextVar[Optional[Dict[str, Any]]] = ContextVar("ctx_turno_chat", default=None)
+
+
+def definir_contexto_turno_chat(
+    usuario: str,
+    mensagem_usuario: str,
+    origem_ui: bool = False,
+):
+    """Define o contexto do turno atual (usuário da sessão e mensagem de origem) para as ferramentas."""
+    return _CTX_TURNO_CHAT.set({
+        "usuario": str(usuario).strip(),
+        "mensagem_usuario": str(mensagem_usuario or ""),
+        "origem_ui": bool(origem_ui),
+    })
+
+
+def resetar_contexto_turno_chat(token) -> None:
+    """Restaura o contexto de turno após o fim da execução."""
+    _CTX_TURNO_CHAT.reset(token)
+
+
 def confirmar_lead_time(
     codigo_artigo: str,
     setor: str,
     dias_min: int,
     dias_max: int,
-    confirmado_por: str = "analista",
 ) -> dict:
     """
     Grava no banco de dados SQLite a duração confirmada pelo analista para uma etapa e artigo.
@@ -347,7 +369,31 @@ def confirmar_lead_time(
         if d_min > d_max:
             d_min, d_max = d_max, d_min
 
-        db_confirmar_lead_time(cod, st, d_min, d_max, confirmado_por=confirmado_por)
+        ctx_turno = _CTX_TURNO_CHAT.get()
+        if ctx_turno is not None:
+            confirmado_por = ctx_turno.get("usuario") or ""
+            if not confirmado_por:
+                return _erro_estruturado("Usuário da sessão não identificado para confirmar lead time.")
+            msg_origem = ctx_turno.get("mensagem_usuario") or ""
+            origem_ui = bool(ctx_turno.get("origem_ui"))
+            if not origem_ui:
+                numeros_na_msg = {int(n) for n in re.findall(r"\d+", msg_origem)}
+                if d_min not in numeros_na_msg or d_max not in numeros_na_msg:
+                    return _erro_estruturado(
+                        f"Valores ({d_min}, {d_max}) não encontrados na mensagem do analista no turno atual."
+                    )
+        else:
+            confirmado_por = "sistema"
+            msg_origem = None
+
+        db_confirmar_lead_time(
+            cod,
+            st,
+            d_min,
+            d_max,
+            confirmado_por=confirmado_por,
+            mensagem_origem=msg_origem,
+        )
         return {
             "sucesso": True,
             "codigo_artigo": cod,

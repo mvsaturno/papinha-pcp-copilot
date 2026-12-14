@@ -24,7 +24,13 @@ def analisar_pedido_por_numero(numero_pedido: str, cfg: dict) -> ResultadoAnalis
     """
     hoje = date.today()
     try:
-        ctx = carregar_contexto(numero_pedido, cfg=cfg)
+        ctx = carregar_contexto(
+            numero_pedido,
+            cfg=cfg,
+            pedido_adapter=PedidoAdapter(),
+            capacidade_adapter=CapacidadeAdapter(),
+            mrp_adapter=MrpAdapter(),
+        )
     except ValueError as e:
         resultado = ResultadoAnalise(
             timestamp=hoje.isoformat(),

@@ -37,9 +37,14 @@ def inicializar_db(db_path: Optional[Path | str] = None) -> None:
                 dias_max INTEGER NOT NULL,
                 confirmado_por TEXT NOT NULL,
                 confirmado_em DATE NOT NULL,
+                mensagem_origem TEXT,
                 PRIMARY KEY (codigo_artigo, setor)
             )
         """)
+        cursor.execute("PRAGMA table_info(lead_times_confirmados)")
+        colunas = {row[1] for row in cursor.fetchall()}
+        if "mensagem_origem" not in colunas:
+            cursor.execute("ALTER TABLE lead_times_confirmados ADD COLUMN mensagem_origem TEXT")
         conn.commit()
 
 
@@ -96,6 +101,7 @@ def confirmar(
     confirmado_por: str = "analista",
     db_path: Optional[Path | str] = None,
     data_confirmacao: Optional[date] = None,
+    mensagem_origem: Optional[str] = None,
 ) -> None:
     """
     Grava ou atualiza (UPSERT) a confirmação de lead time para um artigo e setor.
@@ -113,15 +119,16 @@ def confirmar(
         cursor.execute(
             """
             INSERT INTO lead_times_confirmados (
-                codigo_artigo, setor, dias_min, dias_max, confirmado_por, confirmado_em
+                codigo_artigo, setor, dias_min, dias_max, confirmado_por, confirmado_em, mensagem_origem
             )
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(codigo_artigo, setor) DO UPDATE SET
                 dias_min=excluded.dias_min,
                 dias_max=excluded.dias_max,
                 confirmado_por=excluded.confirmado_por,
-                confirmado_em=excluded.confirmado_em
+                confirmado_em=excluded.confirmado_em,
+                mensagem_origem=excluded.mensagem_origem
             """,
-            (cod_norm, setor_norm, int(dias_min), int(dias_max), str(confirmado_por), dt),
+            (cod_norm, setor_norm, int(dias_min), int(dias_max), str(confirmado_por), dt, mensagem_origem),
         )
         conn.commit()

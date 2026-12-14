@@ -94,3 +94,8 @@ insumo_fase_consumo:
   "TECIDO": CORTE
   "TELA": CORTE
 
+chat:
+  max_iterations: 10
+  timeout_turno_segundos: 90
+
+

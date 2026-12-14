@@ -84,7 +84,7 @@ def test_obter_cliente_anthropic_com_chave(monkeypatch):
 
 
 def test_calcular_custo():
-    # claude-opus-5-5: $4 / $20 / $0.40 cache read / $5 cache write por 1M
+    # claude-opus-5-5: $4 / $20 / $0.20 cache read / $5 cache write por 1M
     custo_opus = calcular_custo(
         modelo="claude-opus-5-5",
         tokens_entrada=1000,
@@ -92,8 +92,8 @@ def test_calcular_custo():
         tokens_cache_leitura=2000,
         tokens_cache_criacao=1000,
     )
-    # (1000*4 + 500*20 + 2000*0.4 + 1000*5) / 1_000_000 = (4000 + 10000 + 800 + 5000) / 1e6 = 19800 / 1e6 = 0.0198
-    assert custo_opus == pytest.approx(0.0198, rel=1e-3)
+    # (1000*4 + 500*20 + 2000*0.20 + 1000*5) / 1_000_000 = (4000 + 10000 + 400 + 5000) / 1e6 = 0.0194
+    assert custo_opus == pytest.approx(0.0194, rel=1e-3)
 
     # claude-sonnet-5-5: $2 / $10
     custo_sonnet = calcular_custo(
@@ -154,6 +154,9 @@ def test_executar_turno_chat_com_mock(tmp_path):
     assert system_param[0]["cache_control"] == {"type": "ephemeral"}
     assert call_kwargs["thinking"] == {"type": "adaptive"}
     assert call_kwargs["output_config"] == {"effort": "medium"}
+    assert call_kwargs["max_iterations"] == 10
+    # Não duplica a mensagem do usuário
+    assert call_kwargs["messages"] == [{"role": "user", "content": "Analise o pedido 107487"}]
 
     # Confirma que foi salvo no histórico do SQLite
     hist = obter_historico("sessao-1", db_path=db_test)
@@ -215,6 +218,7 @@ def test_transmitir_turno_chat_com_mock(tmp_path):
     mock_usage.cache_read_input_tokens = 100
     mock_usage.cache_creation_input_tokens = 0
     mock_final_msg.usage = mock_usage
+    mock_stream.get_final_message.return_value = mock_final_msg
     mock_runner.until_done.return_value = mock_final_msg
 
     eventos = list(
@@ -232,3 +236,126 @@ def test_transmitir_turno_chat_com_mock(tmp_path):
     assert "fim" in tipos
     assert eventos[0]["texto"] == "Olá! "
     assert eventos[-1]["tipo"] == "fim"
+
+
+def test_historico_25_turnos_sempre_comeca_por_user(tmp_path):
+    from llm.agente import _preparar_mensagens_sessao
+    from llm.persistencia_chat import obter_ou_criar_sessao, salvar_mensagem
+
+    db_test = tmp_path / "chat_25.db"
+    obter_ou_criar_sessao("sessao-25", usuario="alexandre", db_path=db_test)
+    # 1 mensagem inicial órfã + 25 turnos (50 mensagens) -> janela de 40 começa em "assistant"
+    salvar_mensagem("sessao-25", "assistant", "Boas-vindas órfã", db_path=db_test)
+    for i in range(25):
+        salvar_mensagem("sessao-25", "user", f"Pergunta {i}", db_path=db_test)
+        salvar_mensagem("sessao-25", "assistant", f"Resposta {i}", db_path=db_test)
+
+    mensagens = _preparar_mensagens_sessao("sessao-25", "Turno 26", db_path=db_test)
+    assert mensagens[0]["role"] == "user"
+    assert mensagens[-1] == {"role": "user", "content": "Turno 26"}
+    # Não duplica a mensagem do novo turno
+    assert sum(1 for m in mensagens if m["content"] == "Turno 26") == 1
+
+
+def test_soma_uso_todos_passos_com_httpx_mock_transport(tmp_path):
+    import httpx2 as httpx
+    import anthropic
+
+    db_test = tmp_path / "chat_mock_http.db"
+    chamadas_http = {"n": 0}
+
+    def _sse_step1() -> bytes:
+        eventos = [
+            'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":100,"cache_creation_input_tokens":50,"cache_read_input_tokens":20,"output_tokens":1}}}\n\n',
+            'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"explicar_regra","input":{}}}\n\n',
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"nome\\": \\"buffer\\"}"}}\n\n',
+            'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+            'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}\n\n',
+            'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]
+        return "".join(eventos).encode("utf-8")
+
+    def _sse_step2() -> bytes:
+        eventos = [
+            'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_2","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":200,"cache_creation_input_tokens":0,"cache_read_input_tokens":150,"output_tokens":1}}}\n\n',
+            'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Buffer é 5%."}}\n\n',
+            'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+            'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":45}}\n\n',
+            'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]
+        return "".join(eventos).encode("utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        chamadas_http["n"] += 1
+        body = _sse_step1() if chamadas_http["n"] == 1 else _sse_step2()
+        return httpx.Response(
+            status_code=200,
+            headers={"content-type": "text/event-stream"},
+            content=body,
+        )
+
+    transport = httpx.MockTransport(handler)
+    client = anthropic.Anthropic(
+        api_key="sk-ant-test",
+        http_client=httpx.Client(transport=transport),
+    )
+
+    res = executar_turno_chat(
+        session_id="sessao-http-2step",
+        mensagem_usuario="Qual é a regra do buffer?",
+        usuario="alexandre",
+        modelo=MODELO_OPUS,
+        db_path=db_test,
+        client=client,
+    )
+
+    assert chamadas_http["n"] == 2
+    assert res["sucesso"] is True
+    assert "Buffer" in res["resposta"]
+    # Soma dos dois passos: in=100+200=300, out=30+45=75, cache_read=20+150=170, cache_create=50+0=50
+    assert res["tokens"]["entrada"] == 300
+    assert res["tokens"]["saida"] == 75
+    assert res["tokens"]["cache_leitura"] == 170
+    assert res["tokens"]["cache_criacao"] == 50
+    custo_esperado = calcular_custo(MODELO_OPUS, 300, 75, 170, 50)
+    assert res["custo_estimado"] == pytest.approx(custo_esperado, rel=1e-6)
+
+
+def test_confirmar_lead_time_usa_usuario_sessao_e_valida_mensagem_origem(tmp_path):
+    import inspect
+    import sqlite3
+    from llm.ferramentas import (
+        confirmar_lead_time,
+        definir_contexto_turno_chat,
+        resetar_contexto_turno_chat,
+    )
+
+    # 1. Schema da ferramenta não expõe confirmado_por ao modelo
+    sig = inspect.signature(confirmar_lead_time)
+    assert "confirmado_por" not in sig.parameters
+
+    db_lt = tmp_path / "lt_origem.sqlite"
+    with patch("engine.persistencia_lead_time.DEFAULT_DB_PATH", db_lt):
+        tok = definir_contexto_turno_chat(usuario="marcos.pcp", mensagem_usuario="Corte de 4 a 6 dias")
+        try:
+            # Valor fora da mensagem do turno deve ser rejeitado
+            res_rejeitado = confirmar_lead_time("01463009", "CORTE", 10, 12)
+            assert res_rejeitado["sucesso"] is False
+            assert "não encontrados" in res_rejeitado["erro"]
+
+            # Valor presente na mensagem do turno é gravado com usuario da sessão e mensagem_origem
+            res_ok = confirmar_lead_time("01463009", "CORTE", 4, 6)
+            assert res_ok["sucesso"] is True
+            assert res_ok["confirmado_por"] == "marcos.pcp"
+        finally:
+            resetar_contexto_turno_chat(tok)
+
+        conn = sqlite3.connect(str(db_lt))
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT confirmado_por, mensagem_origem FROM lead_times_confirmados WHERE codigo_artigo='01463009' AND setor='CORTE'"
+        ).fetchone()
+        conn.close()
+        assert row["confirmado_por"] == "marcos.pcp"
+        assert row["mensagem_origem"] == "Corte de 4 a 6 dias"
