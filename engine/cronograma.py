@@ -45,6 +45,7 @@ def montar_cronograma(
     cfg: dict,
     lead_times_informados: Optional[dict[str, tuple[int, int] | list[int] | int | dict]] = None,
     cenario: str = "min",
+    estrito: bool = False,
 ) -> Cronograma | PendenciaLeadTime:
     """
     Monta o cronograma draft para uma linha de pedido.
@@ -116,12 +117,12 @@ def montar_cronograma(
         else:
             # Não informado no dict: buscar sugestão de cadastro/histórico
             sug = gerar_sugestao(getattr(linha, "codigo", "") or "", f_nome)
-            if sug.origem == "sem_sugestao" or sug.dias_min <= 0:
+            if estrito or sug.origem == "sem_sugestao" or sug.dias_min <= 0:
                 if f_norm not in setores_faltantes:
                     setores_faltantes.append(f_norm)
                     sugestoes_faltantes[f_norm] = sug
             else:
-                # Usa sugestão automática para não travar a produção
+                # Usa sugestão automática para não travar a produção (modo não estrito)
                 lts_efetivos[f_norm] = (sug.dias_min, sug.dias_max)
                 etapas_sugeridas[f_norm] = sug
 
@@ -225,6 +226,7 @@ def montar_janela_producao(
     cfg: dict,
     lead_times_informados: Optional[dict[str, tuple[int, int] | list[int] | int | dict]] = None,
     nova_data_fim: Optional[date] = None,
+    estrito: bool = False,
 ) -> JanelaProducao | PendenciaLeadTime:
     """
     Calcula a janela de produção [semana_w, semana_z] executando o cronograma duas vezes:
@@ -249,11 +251,15 @@ def montar_janela_producao(
             lts_min[k] = (d_min, d_min)
             lts_max[k] = (d_max, d_max)
 
-    crono_otimista = montar_cronograma(linha, match, hoje, cfg, lts_min if lead_times_informados else None, cenario="min")
+    crono_otimista = montar_cronograma(
+        linha, match, hoje, cfg, lts_min if lead_times_informados else None, cenario="min", estrito=estrito
+    )
     if isinstance(crono_otimista, PendenciaLeadTime):
         return crono_otimista
 
-    crono_pessimista = montar_cronograma(linha, match, hoje, cfg, lts_max if lead_times_informados else None, cenario="max")
+    crono_pessimista = montar_cronograma(
+        linha, match, hoje, cfg, lts_max if lead_times_informados else None, cenario="max", estrito=estrito
+    )
     if isinstance(crono_pessimista, PendenciaLeadTime):
         return crono_pessimista
 

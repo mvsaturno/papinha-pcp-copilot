@@ -64,11 +64,11 @@ def mock_ponta_a_ponta():
         saldo=90.0,
     )
 
-    with patch("engine.carregador.PedidoAdapter") as p_cls, \
-         patch("engine.carregador.CapacidadeAdapter") as c_cls, \
-         patch("engine.carregador.MrpAdapter") as m_cls, \
-         patch("engine.carregador.FluxoAdapter") as f_cls, \
-         patch("llm.ferramentas.FluxoAdapter") as fa_cls:
+    with patch("engine.carregador.PedidoAdapter", autospec=True) as p_cls, \
+         patch("engine.carregador.CapacidadeAdapter", autospec=True) as c_cls, \
+         patch("engine.carregador.MrpAdapter", autospec=True) as m_cls, \
+         patch("engine.carregador.FluxoAdapter", autospec=True) as f_cls, \
+         patch("llm.ferramentas.FluxoAdapter", autospec=True) as fa_cls:
 
         p_cls.return_value.buscar_pedido.return_value = ped
         c_cls.return_value.buscar_capacidade.return_value = cap
@@ -107,6 +107,20 @@ def test_fluxo_completo_ponta_a_ponta(mock_ponta_a_ponta, tmp_path):
         assert res_fluxo["sucesso"] is True
         assert "CORTE" in res_fluxo["etapas"]
         assert "COSTURA" in res_fluxo["etapas"]
+
+        # 1.2b Modo estrito no chat: nenhuma etapa informada => status "pendente" com todas as etapas
+        res_pend_vazio = montar_cronograma("107487", {})
+        assert res_pend_vazio["sucesso"] is True
+        assert res_pend_vazio["status"] == "pendente"
+        assert res_pend_vazio["faltantes"] == ["CORTE", "COSTURA", "EMBALAGEM"]
+        assert set(res_pend_vazio["sugestoes"].keys()) == {"CORTE", "COSTURA", "EMBALAGEM"}
+
+        # 1.2c Modo estrito no chat: só parte informada => status "pendente" com o restante
+        res_pend_parcial = montar_cronograma("107487", {"CORTE": {"min": 3, "max": 7}})
+        assert res_pend_parcial["sucesso"] is True
+        assert res_pend_parcial["status"] == "pendente"
+        assert res_pend_parcial["faltantes"] == ["COSTURA", "EMBALAGEM"]
+        assert set(res_pend_parcial["sugestoes"].keys()) == {"COSTURA", "EMBALAGEM"}
 
         # 1.3 Analista responde com faixas propositalmente diferentes em 2 etapas:
         # CORTE: 3 a 7 dias, COSTURA: 8 a 15 dias, EMBALAGEM: 2 a 4 dias

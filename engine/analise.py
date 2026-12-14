@@ -44,6 +44,7 @@ def analisar(
     cfg: dict,
     resultado: Optional[ResultadoAnalise] = None,
     lead_times_informados: Optional[dict[str, tuple[int, int]]] = None,
+    estrito: bool = False,
 ) -> ResultadoAnalise:
 
     """
@@ -64,7 +65,7 @@ def analisar(
 
     for pedido in pedidos:
         for linha in pedido.linhas:
-            card = _analisar_linha(pedido, linha, mrp, cap, hoje, cfg, lead_times_informados)
+            card = _analisar_linha(pedido, linha, mrp, cap, hoje, cfg, lead_times_informados, estrito=estrito)
             cards.append(card)
 
     resultado.pedidos = cards
@@ -79,6 +80,7 @@ def _analisar_linha(
     hoje: date,
     cfg: dict,
     lead_times_informados: Optional[dict[str, tuple[int, int]]] = None,
+    estrito: bool = False,
 ) -> CardPedido:
 
     """Analisa uma linha de pedido e gera o card de resultado."""
@@ -106,7 +108,7 @@ def _analisar_linha(
 
     # 2. Cronograma draft — se a OF já foi emitida no Excia, inicia na data real da OF
     data_inicio_cronograma = dt_emissao_of if (of_emitida and dt_emissao_of) else hoje
-    janela_res = montar_janela_producao(linha, match, data_inicio_cronograma, cfg, lead_times_informados)
+    janela_res = montar_janela_producao(linha, match, data_inicio_cronograma, cfg, lead_times_informados, estrito=estrito)
 
     if isinstance(janela_res, PendenciaLeadTime):
         cronograma = None

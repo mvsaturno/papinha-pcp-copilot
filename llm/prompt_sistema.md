@@ -51,7 +51,7 @@ Antes de montar qualquer cronograma, você precisa da duração de **CADA** etap
 3. **Quando o analista responder**:
    - Para cada setor respondido, chame `confirmar_lead_time(codigo_artigo, setor, dias_min, dias_max)` para persistir o valor confirmado no histórico.
    - Re-chame `montar_cronograma(numero_pedido, lead_times_informados=...)` passando o dicionário completo das etapas (`{"SETOR": {"min": X, "max": Y}}`).
-4. **Se o retorno for `status: "ok"`**:
+4. **Se o retorno for `status: "ok"`** (isso **só** ocorre quando **todas** as etapas do fluxo real tiverem sido informadas/confirmadas por você ou pelo analista — PCP continua calculado pelo MRP, salvo se informado; sugestões do histórico ou YAML nunca são aplicadas automaticamente):
    - Apresente o resultado completo: se for janela `[Semana W, Semana Z]`, mostre os dois extremos com clareza. Nunca esconda a incerteza atrás de uma data única.
    - Apresente o veredito (VERDE / AMARELO / VERMELHO) e os motivos informados pela engine.
    - Verifique insumos críticos via `consultar_estoque` ou do próprio contexto se relevante.

@@ -205,7 +205,7 @@ def montar_cronograma(
                     return _erro_estruturado(f"Formato inválido de duração para setor {setor}: {val}")
 
         ctx = carregar_contexto(num)
-        res = simular(ctx, {"lead_times": lts_validados or None})
+        res = simular(ctx, {"lead_times": lts_validados or None}, estrito=True)
 
         if not res.pedidos:
             return _erro_estruturado(f"Nenhuma linha de produto pôde ser analisada para o pedido {num}.")
@@ -233,6 +233,28 @@ def montar_cronograma(
                     f"Aguardando definição da duração de {len(faltantes)} etapa(s) do fluxo produtivo: "
                     f"{', '.join(faltantes[:6])}{'...' if len(faltantes) > 6 else ''}"
                 ),
+            }
+
+        # Guardrail de integridade: resultado com lead time sugerido não confirmado nunca sai como "ok"
+        if card.lead_time_sugerido_nao_confirmado:
+            etapas_sug = getattr(card.cronograma, "etapas_sugeridas", {}) if card.cronograma else {}
+            faltantes_sug = list(etapas_sug.keys())
+            sugestoes_dict = {
+                s: {
+                    "dias_min": sug.dias_min,
+                    "dias_max": sug.dias_max,
+                    "origem": sug.origem,
+                    "confirmado_em": sug.confirmado_em.isoformat() if sug.confirmado_em else None,
+                }
+                for s, sug in etapas_sug.items()
+            }
+            return {
+                "sucesso": True,
+                "status": "pendente",
+                "numero_pedido": num,
+                "faltantes": faltantes_sug,
+                "sugestoes": sugestoes_dict,
+                "mensagem": "Lead times sugeridos ainda não confirmados pelo analista.",
             }
 
         # Cenário 2: Cálculo concluído (JanelaProducao)

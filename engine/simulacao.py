@@ -59,6 +59,7 @@ class OverridesSimulacao(BaseModel):
 def simular(
     ctx: ContextoPedido,
     overrides: Optional[Union[Dict[str, Any], OverridesSimulacao]] = None,
+    estrito: bool = False,
 ) -> ResultadoAnalise:
     """
     Executa a simulação determinística sobre um ContextoPedido.
@@ -120,6 +121,7 @@ def simular(
         hoje,
         cfg,
         lead_times_informados=lts_work or None,
+        estrito=estrito,
     )
 
     # Cálculo do diff se houver overrides
@@ -131,6 +133,7 @@ def simular(
             hoje,
             ctx.parametros,
             lead_times_informados=ctx.lead_times or None,
+            estrito=estrito,
         )
         diff = {
             "datas_inicio": {},
