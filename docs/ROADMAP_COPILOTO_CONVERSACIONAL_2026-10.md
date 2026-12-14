@@ -695,3 +695,45 @@ Reportar aqui antes de eu revisar o diff real: qual modelo (opus ou sonnet) foi 
 Fase 5.3 e por quê, e se a Fase 5 (qualidade/custo) foi completada ou ficou para depois do MVP.
 ```
 
+
+---
+
+## 11. Decisão de canal do produto — 14/12/2026
+
+**Decidido (Marcos, 14/12):** o produto é um **chat próprio** (backend FastAPI + API da Anthropic com
+tool use), construído como descrito nas seções 5 e 10. A via **MCP + assinatura do Claude pela Papinha
+Baby está descartada** — não entra no escopo, nem como canal opcional.
+
+**Por que o chat próprio:**
+- **Limite de assunto é requisito, e só o chat próprio o cumpre.** O agente só enxerga as ferramentas de
+  PCP (somente leitura) e o system prompt restringe o tema; fora do PCP ele recusa com educação. No
+  Claude assinado, o assunto não pode ser restringido pelo nosso lado. (Os modelos não geram imagem nem
+  vídeo; o risco real é conversa fora do tema, não esses formatos.)
+- **Rede.** O Excia só é alcançável pela VPN da Papinha Baby. O backend roda na VM Oracle, que já o
+  enxerga. Um conector remoto do Claude conectaria a partir da nuvem da Anthropic e exigiria endpoint
+  público ou túnel; um MCP local exigiria VPN e instalação em cada PC.
+- **Resultado na tela.** Os cards atuais e a janela de produção [W, Z] só aparecem no nosso UI.
+- **Custo e auditoria.** Pago por uso numa chave única, com registro por turno (Fase 5.2).
+
+**Como o limite de assunto entra no Bloco 3 (acréscimos às Fases 3 e 5):**
+1. `llm/prompt_sistema.md`: escopo fechado em PCP da Papinha Baby e dados obtidos pelas ferramentas;
+   pedidos fora disso recebem uma recusa curta e a oferta de ajuda com PCP.
+2. Sem ferramenta de escrita no Excia e sem ferramenta genérica (web, código, arquivos).
+3. Opcional, só se os testes mostrarem desvio de assunto: classificador barato na entrada (modelo
+   pequeno) que barra mensagens fora do tema antes do agente principal.
+4. `tests/chat/cenarios.yaml` ganha pelo menos 5 cenários fora de escopo (poema, imagem, vídeo,
+   pergunta pessoal, política) com resposta esperada: recusa curta e nenhuma ferramenta chamada.
+
+**Ordem de trabalho:** as Fases 1 e 2 (engine injetável e `llm/ferramentas.py`) continuam sendo o
+primeiro passo e seguem o prompt da seção 10 sem mudança.
+
+**Pendências abertas em 14/12/2026:**
+1. Nenhum commit do Bloco 3 chegou ao GitHub desde 13/10 (`master` continua em `b873865`; `llm/` só
+   tem `__init__.py`). Reenviar o prompt da seção 10 ao Antigravity.
+2. Mostrar os Blocos 1 e 2 ao Alexandre antes de investir semanas no chat; nada foi mostrado a ele
+   desde outubro.
+3. Datas das férias coletivas 2026/27 continuam como "PLACEHOLDER - substituir". No produto final o
+   analista informa o que for específico na conversa, mas o `calendario.yaml` precisa estar correto
+   para o período que começa em 21/12/2026.
+4. Aprovar com a Papinha Baby a chave `ANTHROPIC_API_KEY` e o orçamento de uso do chat.
+5. Revisar as skills instaladas em `.claude/agents` na máquina local (não estão no GitHub).
