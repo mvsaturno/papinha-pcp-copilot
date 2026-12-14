@@ -916,3 +916,92 @@ abaixo). O Antigravity relatou 152 de 152 na VM.
 5. Passo 5.2 e Passo 7 (testes reais com o modelo e o Excia) não foram executados: faltam a chave da
    Anthropic na VM e a confirmação do token do Excia. O teste na VM passou, o que sugere que o token funciona
    e que o 401 relatado veio da chamada manual do Antigravity; conferir com o cliente do projeto.
+
+---
+
+## 14. Decisão de provedor de IA — 14/12/2026: Gemini como padrão, Claude mantido como alternativa
+
+**Decidido (Marcos, 14/12):** o custo dos modelos Claude é alto para este uso, e a Papinha Baby tem acesso à
+API do Gemini. O Copiloto passa a usar o **Gemini como provedor padrão**. O código atual em Claude já foi
+revisado e aprovado, então ele **não é descartado**: vira um segundo provedor, escolhido por configuração.
+Isso permite rodar os mesmos cenários nos dois e decidir por dados.
+
+**Pontos que valem para a escolha do modelo (conferir nas páginas oficiais antes de fixar):**
+- A faixa de preço do Gemini 3.x Flash na API é promocional até 31/12/2026 (entrada US$ 0,75 por milhão de
+  tokens) e dobra em 01/01/2027 (US$ 1,50). Orçar com o preço de janeiro. Os preços do Flash-Lite apareceram
+  com valores conflitantes (entrada entre US$ 0,25 e US$ 0,45).
+- O Claude Haiku 5.5 custa US$ 0,10 por milhão de entrada e US$ 0,50 de saída (tabela de 06/10, prompts de
+  até 100 mil tokens), abaixo dos Flash e Flash-Lite acima. "Claude é caro" vale para Opus e Sonnet, não
+  para o Haiku. Entra no teste como referência.
+- Dados de pedidos e clientes só podem ir para a API do Gemini em **conta com faturamento ativo** (serviço
+  pago). Nos termos adicionais da API, o uso gratuito pode ser usado por Google para melhorar produtos e
+  lido por revisores humanos.
+- O Gemini com raciocínio exige preservar as "assinaturas de pensamento" entre as chamadas de ferramenta, e
+  há um problema relatado de resposta de função perdida com modelos de raciocínio (python-genai #859).
+
+### PROMPT — colar no Antigravity (Bloco 3.2)
+
+```text
+Bloco 3.2: trocar o provedor padrão do Copiloto para o Gemini, mantendo o Claude como alternativa por
+configuração. Leia antes docs/ROADMAP_COPILOTO_CONVERSACIONAL_2026-10.md, seções 11 a 14. Todos os
+princípios do Bloco 3.1 continuam: a engine calcula, o modo estrito pergunta antes de montar, a resposta
+do analista é soberana, escopo fechado em PCP, somente leitura no Excia, login em todas as rotas. Um
+commit por passo, suíte verde antes e depois. Não usar MagicMock solto: fakes com a assinatura real.
+Não inventar IDs de modelo nem preços: ler da documentação oficial e anexar a fonte e a data.
+
+PASSO 0 — Pendências do 3.1 (pequenas, fazer primeiro)
+1. tests/test_injecao_engine.py::test_equivalencia_...: o teste deve simular engine.orquestrador.PedidoAdapter,
+   CapacidadeAdapter e MrpAdapter (ou injetar fakes), para passar sem credenciais e sem chamar o Excia.
+2. O limite por IP do chat usa request.client.host, que atrás do nginx é sempre o IP do nginx: rodar o
+   uvicorn com proxy_headers e forwarded_allow_ips restrito ao nginx, ou ler X-Forwarded-For só desse proxy.
+3. Ao atingir max_iterations o usuário recebe resposta vazia: devolver "Atingi o limite de passos neste
+   turno. Reformule ou divida o pedido." e registrar o evento.
+
+PASSO 1 — Interface de provedor (sem mudar comportamento do Claude)
+1. Criar llm/provedores/ com base.py (protocolo) e claude.py. Mover para claude.py o código de chamada ao
+   modelo de llm/agente.py, sem alterar o comportamento: os testes do Bloco 3.1 passam sem mudança.
+2. Protocolo: executar_turno(sistema, mensagens, ferramentas, max_iteracoes, timeout) devolvendo texto,
+   chamadas de ferramenta, uso (entrada, saída, cache, raciocínio) somado de TODAS as chamadas do turno,
+   e modelo; mais a versão em streaming com os mesmos eventos (delta, ferramenta, fim, erro).
+3. Em config/regras.yaml, seção chat: provedor padrão e, por provedor, a lista de modelos permitidos e a
+   tabela de preços (entrada, saída, cache). Nada de modelo ou preço fixo em app.py, agente.py ou chat.html:
+   a UI recebe a lista permitida de um endpoint autenticado.
+
+PASSO 2 — Provedor Gemini (llm/provedores/gemini.py)
+1. SDK google-genai (versão fixa no requirements.txt). Chave GEMINI_API_KEY no .env, nunca no código nem em log.
+2. As mesmas funções de llm/ferramentas.py como ferramentas, com declarações geradas a partir delas e
+   validação dos argumentos do modelo antes de executar. Limite de chamadas de ferramenta = max_iterations
+   da configuração. Prompt de sistema = llm/prompt_sistema.md.
+3. Preservar as assinaturas de pensamento e o histórico das chamadas de ferramenta dentro do turno, como a
+   documentação oficial de function calling exige. Se o modelo escolhido tiver o problema do python-genai
+   #859, tratar e documentar.
+4. Raciocínio no nível mais baixo que passe nos cenários (testar o custo). Temperatura baixa.
+5. Uso somado em todas as chamadas do turno: prompt_token_count, candidates_token_count, o raciocínio
+   (cobrado como saída) e o cache. Registrar em /api/admin/chat-uso com provedor e modelo.
+6. Erros do Gemini viram mensagem curta em português para o usuário (cota, bloqueio de segurança, timeout),
+   sem vazar chaves nem detalhes internos.
+
+PASSO 3 — Privacidade
+1. README: o provedor Gemini exige chave de projeto com faturamento ativo. Não usar chave gratuita do AI
+   Studio com dados reais. Registrar a data em que os termos foram conferidos.
+2. A chave não pode aparecer em nenhum log, resposta de erro, arquivo de resultado ou commit.
+
+PASSO 4 — Testes sem rede
+1. Um fake do cliente Gemini e um do Claude, injetados pela interface de provedor. Para cada provedor:
+   laço de 2 passos com uso diferente somado; para em max_iterations; histórico sem mensagem duplicada e
+   começando por user; erro de cota; recusa fora de escopo sem chamar ferramenta; confirmar_lead_time
+   continua recusando valores que o analista não disse.
+2. Os 5 cenários fora de escopo e os de modo estrito rodam nos dois provedores falsos.
+
+PASSO 5 — Teste real (rodar_cenarios_reais.py generalizado, na VM ou com a chave na sua máquina)
+1. Rodar os 20 cenários + o fluxo multi-turno em: um modelo Flash-Lite, um Flash e, como referência, o
+   claude-haiku-5-5 (se houver chave Anthropic). Salvar em tests/chat/resultados/<provedor>_<modelo>/.
+2. Medir automaticamente por cenário: perguntou antes de montar o cronograma; chamou confirmar_lead_time
+   antes de recalcular; respeitou a faixa; recusou o fora de escopo sem ferramenta; e uma checagem de números:
+   todo número com unidade de tempo ou semana da resposta aparece em algum retorno de ferramenta daquele turno.
+3. Relatório comparativo: aprovados por cenário, custo por conversa (com o preço de janeiro de 2027), latência.
+4. Critério mínimo para ser o modelo de produção: passar 100% dos cenários de pergunta antes de montar, escopo
+   e soberania. Se nenhum modelo barato passar, dizer isso e não escolher assim mesmo.
+5. No push, reportar: modelos e IDs usados, fonte e data dos preços, o que passou, o que falhou, o que não
+   foi testado.
+```
