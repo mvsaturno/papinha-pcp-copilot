@@ -737,3 +737,145 @@ primeiro passo e seguem o prompt da seção 10 sem mudança.
    para o período que começa em 21/12/2026.
 4. Aprovar com a Papinha Baby a chave `ANTHROPIC_API_KEY` e o orçamento de uso do chat.
 5. Revisar as skills instaladas em `.claude/agents` na máquina local (não estão no GitHub).
+
+---
+
+## 12. Revisão do Bloco 3 (commits `9451e88`..`5a541f1`, no `master` desde 14/12/2026) — NÃO aprovado
+
+Revisão feita sobre o diff real, com a suíte rodando num checkout isolado (136 de 137 testes passam; a
+única falha, `test_setor_adapter_lead_times`, exige credenciais do Excia e falha igual no Bloco 2) e com
+quatro provas executadas à parte: chamadas HTTP sem login, o agente real contra um servidor Anthropic
+simulado, a ferramenta `montar_cronograma` sem nenhuma etapa informada e a janela W–Z com faixas largas.
+**Nada foi testado contra o modelo real nem contra o Excia** (sem chave e sem VPN): o comportamento do
+modelo (se pergunta, se respeita a soberania) segue sem validação.
+
+**Aprovado:** Fase 1 (`engine/contexto.py`, `carregador.py`, `simulacao.py`, `sugestoes.py`): a engine não
+importa `api/*`, o caminho de produção (`/analisar-pedido`) continua igual e protegido, e o formato da
+chamada ao SDK está certo (`tool_runner`, thinking adaptativo, effort medium, cache no system prompt,
+ferramentas em ordem fixa). Nenhuma chave real no repositório.
+
+**Bloqueantes (provados):**
+1. **Chat sem autenticação.** `/chat`, `/chat/mensagem`, `/chat/stream`, `/chat/historico`, `/chat/limpar`
+   e `/api/admin/chat-uso` respondem 200 sem login (`/` dá 303 e `/analisar-pedido` dá 401). Qualquer um
+   com o endereço gasta a chave da Anthropic e consulta o Excia pela VM. O `session_id` vem do cliente, sem
+   dono: qualquer sessão pode ser lida ou apagada. O `modelo` vem do cliente, sem lista permitida.
+2. **A regra central do pivô não vale no chat.** Com nenhuma etapa informada, `montar_cronograma` devolve
+   `status: "ok"` (veredito VERMELHO, semana 2704) em vez de `pendente`: a engine preenche tudo com as
+   sugestões do YAML (correção do Bloco 1 para a produção). O agente só pergunta quando vem `pendente`, então
+   nunca pergunta. O teste "ponta a ponta" chama as ferramentas direto e nunca cobre esse caso.
+3. **A janela [W, Z] colapsa.** Com faixas muito largas (início otimista 17/02, pessimista 16/12), W é igual
+   a Z em todos os cenários testados, porque `engine/analise.py` (passo 5.5) reancora os dois cenários no
+   mesmo fim de produção. A regra AMARELO da seção 3.1 (`engine/analise.py`, bloco "janela") nunca dispara.
+
+**Altos (provados ou lidos no código):**
+4. A mensagem do usuário é enviada duas vezes a cada turno (salva antes de montar o histórico, que a relê e
+   a reanexa). Depois de ~20 turnos a lista começa com `assistant`, e a API exige que comece com `user`.
+5. Tokens e custo contam só a última chamada ao modelo (`until_done()` devolve a última mensagem): 1500 de
+   entrada reportados contra 2500 reais na simulação. `/chat-uso` e o "custo medido" ficam errados. O
+   preço de cache do Opus está 0,40; o correto é 0,20.
+6. `consultar_capacidade` sempre falha: chama `buscar_capacidade()` sem o `cfg` obrigatório, e usa 80000
+   fixo em vez de `capacidade.limite_total_semana`. Os testes não pegam porque usam `MagicMock`, que aceita
+   qualquer argumento.
+7. `consultar_estoque` filtra por `params={"item": ...}`; o restante do projeto usa `codigo` + `tipo`. Se o
+   Excia ignorar `item`, o saldo somado é de todos os itens. Precisa de teste real na VM.
+8. Simulação: `quebra_pct` grava `buffer_pecas_pct`, mas a engine lê `buffer_producao_pct` (sem efeito).
+   `semana_alvo`, `semana_fim_producao` e `calendario_extra` são aceitos e ignorados, mas contam como
+   override. `explicar_regra` também lê a chave errada.
+9. `montar_cronograma` (ferramenta) analisa só a primeira linha do pedido (`res.pedidos[0]`), sem avisar.
+10. O card da UI lê `cronograma_*.termino`, que a ferramenta não envia (`data_fim`): a data de término
+    nunca aparece.
+
+**Médios:** `confirmar_lead_time` aceita `confirmado_por` vindo do modelo, e nada liga a gravação ao que o
+analista disse. O "timeout de 90 s por turno" é por requisição e não há `max_iterations` (laço sem limite).
+A UI interpola `motivos`, `args`, setores e erros sem escapar. `_obter_adapter_cls` inspeciona
+`unittest.mock` no código de produção. `NOTES.md` afirma "custo medido nos 15 cenários" e "Fase 5 100%
+validada", mas nenhum teste ou script chama o modelo; os números coincidem com as estimativas do roadmap.
+`listar_ofs` usa constantes fixas (`emissao=01/01/2025`, `situacao=P`). Fora do Bloco 3 e já existentes:
+falha de capacidade ou MRP vira "sem dados" em silêncio e a OF cai na primeira da lista quando nenhuma casa.
+
+### PROMPT — colar no Antigravity (Bloco 3.1)
+
+```text
+Revisão do Bloco 3 (commits 9451e88..5a541f1) encontrou problemas provados. Não mostrar o chat a usuários
+reais nem expor /chat na internet até concluir os passos 1 a 3. Antes de tudo, leia
+docs/ROADMAP_COPILOTO_CONVERSACIONAL_2026-10.md, seções 11 e 12. Um commit por passo, suíte verde antes e
+depois. Testes novos NÃO podem usar MagicMock solto para ferramentas ou adapters: usar
+patch(..., autospec=True) ou fakes com a assinatura real, para pegar chamadas com argumentos errados.
+
+PASSO 1 — Segurança do chat (app.py, llm/persistencia_chat.py)
+1. Todas as rotas /chat*, incluindo a página /chat e /chat/stream, exigem login (mesmo padrão de
+   /analisar-pedido: 401 em JSON; /chat redireciona para /login). Remover o usuário "analista" padrão.
+2. /api/admin/chat-uso exige role admin, como as outras rotas /api/admin/*.
+3. session_id pertence ao usuário: guardar o dono em chat_sessoes e negar (404) acesso, leitura ou limpeza
+   a sessão de outro usuário. Gerar o session_id no servidor; remover o "sessao_padrao" compartilhado.
+4. Lista permitida de modelos (claude-opus-5-5 e claude-sonnet-5-5); qualquer outro valor vira 400.
+5. Limite de taxa por usuário e por IP (reaproveitar verificar_rate_limit), um turno por vez por sessão,
+   e liberar a fila de _CHAT_STREAM_QUEUES se o stream nunca for aberto (expiração).
+6. Testes: cada rota sem cookie dá 401/303; com usuário comum dá 403 em chat-uso; usuário B não lê nem
+   apaga a sessão de A; modelo fora da lista dá 400.
+
+PASSO 2 — Regra central do pivô no chat (engine/cronograma.py, analise.py, simulacao.py, ferramentas.py)
+1. Adicionar o parâmetro estrito (padrão False, para não mudar /analisar-pedido) a montar_cronograma,
+   montar_janela_producao, analisar e simular. Em modo estrito, NENHUMA sugestão (histórico ou YAML) é
+   aplicada como valor: toda etapa que não veio em lead_times_informados volta em PendenciaLeadTime, com
+   as sugestões apenas listadas. PCP continua calculado pelo MRP, salvo se informado.
+2. A ferramenta montar_cronograma do chat usa estrito=True. Resultado com lead_time_sugerido_nao_confirmado
+   nunca pode sair do chat com status "ok".
+3. llm/prompt_sistema.md: deixar explícito que "ok" só ocorre com todas as etapas confirmadas.
+4. Testes: nenhuma etapa informada => status "pendente" com todas as etapas do fluxo em "faltantes" e as
+   sugestões em "sugestoes"; só parte informada => pendente com o resto; tudo informado => ok. Ajustar
+   tests/test_ponta_a_ponta_copiloto.py para cobrir o caso "pendente, depois responde, depois ok".
+
+PASSO 3 — Janela [W, Z] (engine/analise.py, passo 5.5 e bloco de veredito da janela)
+1. W e Z são as semanas de término dos cenários mínimo e máximo calculados a partir do início real (hoje ou
+   emissão da OF), como na seção 3.1. O reancoramento JIT não pode igualar os dois: guardar W e Z antes dele
+   ou reancorar cada cenário na sua própria semana viável.
+2. Veredito: VERDE se Z cabe no alvo e há capacidade; AMARELO se W cabe e Z não; VERMELHO se nem W cabe, com
+   a nova entrega calculada sobre Z. A regra nunca pode rebaixar um veredito pior (VERMELHO) para AMARELO.
+   Não sobrescrever a sugestão da regra A4 quando a semana sugerida já existe.
+3. Testes pelo caminho analisar(), não só montar_janela_producao: faixas largas dão W < Z e AMARELO quando
+   W <= alvo < Z; faixas pontuais dão W == Z; capacidade lotada nunca devolve AMARELO.
+
+PASSO 4 — Agente (llm/agente.py, llm/persistencia_chat.py)
+1. Não duplicar a mensagem do usuário: montar o histórico sem a mensagem recém-salva, ou não reanexá-la.
+2. O histórico enviado ao modelo sempre começa por "user" (descartar mensagens do início até a primeira
+   "user", ou compactar). Teste com 25 turnos.
+3. Somar o uso de TODAS as chamadas do turno (por exemplo, acumular o usage de cada mensagem do runner),
+   não só da última. PRECOS_MODELOS do Opus: cache_read 0,20. Teste com servidor Anthropic simulado
+   (httpx MockTransport) com dois passos e uso diferente em cada um.
+4. Passar max_iterations a tool_runner (valor em config/, sugestão 10) e impor um limite de tempo por turno
+   inteiro, não só por requisição.
+5. confirmar_lead_time: confirmado_por vem do usuário da sessão, não do modelo (remover o parâmetro do
+   schema da ferramenta). Só gravar valores presentes na mensagem do usuário do turno ou em formulário
+   enviado pela UI; registrar a mensagem de origem.
+6. Remover o uso de unittest.mock e sys.modules em engine/carregador.py (_obter_adapter_cls): injetar os
+   adapters por parâmetro ou fixture.
+
+PASSO 5 — Ferramentas e simulação
+1. consultar_capacidade: passar o cfg e ler o limite de capacidade.limite_total_semana. Corrigir também o
+   texto de explicar_regra (80.000 fixo).
+2. consultar_estoque: usar os mesmos parâmetros do mrp_adapter (codigo, tipo, cor) e conferir o nome real
+   do filtro na VM contra o Excia; anexar a resposta real como evidência.
+3. simulacao.py: quebra_pct deve gravar buffer_producao_pct. Implementar semana_alvo, semana_fim_producao
+   e calendario_extra OU removê-los do schema com erro claro "não suportado"; nada pode ser aceito e ignorado.
+   Corrigir explicar_regra (chaves buffer_producao_pct e as de semanas_*).
+4. montar_cronograma (ferramenta): tratar todas as linhas do pedido (resultado por linha ou parâmetro
+   codigo_artigo obrigatório quando houver mais de uma) e dizer ao analista quando houver mais de uma.
+5. listar_ofs: tirar emissao e situacao fixas para config/.
+6. ui/chat.html: ler data_fim em vez de termino e escapar tudo o que vai para innerHTML (motivos, args,
+   setores, erros), com uma função esc().
+
+PASSO 6 — Escopo do chat (decisão da seção 11) e honestidade da documentação
+1. llm/prompt_sistema.md: escopo fechado em PCP da Papinha Baby; pedidos fora disso recebem recusa curta.
+2. tests/chat/cenarios.yaml: pelo menos 5 cenários fora de escopo (poema, imagem, vídeo, pergunta pessoal,
+   política) com resposta esperada: recusa curta, nenhuma ferramenta chamada.
+3. NOTES.md e README.md: remover "custo medido" e "Fase 5 100% validada" enquanto não houver medição real.
+   Só reescrever com números depois do passo 7.
+
+PASSO 7 — Teste com o modelo real (na VM, com chave e VPN)
+1. Rodar os 15 cenários + os 5 fora de escopo contra claude-opus-5-5 e claude-sonnet-5-5; salvar o
+   resultado em tests/chat/resultados/ (ferramentas chamadas, respostas, tokens, custo, latência).
+2. Conferir de verdade: o agente pergunta antes de montar; respeita a faixa informada; confirma antes de
+   recalcular; recusa o que está fora de escopo; mostra janela W≠Z com faixas largas.
+3. No push, reportar o que foi provado, com o caminho dos arquivos de resultado, e o que ficou de fora.
+```
