@@ -921,6 +921,9 @@ abaixo). O Antigravity relatou 152 de 152 na VM.
 
 ## 14. Decisão de provedor de IA — 14/12/2026: Gemini como padrão, Claude mantido como alternativa
 
+> **Substituída pela seção 15 (15/12/2026).** O provedor Gemini não será construído agora; o prompt do
+> Bloco 3.2 desta seção foi trocado pelo da seção 15. Os dados de preço e privacidade abaixo continuam válidos.
+
 **Decidido (Marcos, 14/12):** o custo dos modelos Claude é alto para este uso, e a Papinha Baby tem acesso à
 API do Gemini. O Copiloto passa a usar o **Gemini como provedor padrão**. O código atual em Claude já foi
 revisado e aprovado, então ele **não é descartado**: vira um segundo provedor, escolhido por configuração.
@@ -1004,4 +1007,99 @@ PASSO 5 — Teste real (rodar_cenarios_reais.py generalizado, na VM ou com a cha
    e soberania. Se nenhum modelo barato passar, dizer isso e não escolher assim mesmo.
 5. No push, reportar: modelos e IDs usados, fonte e data dos preços, o que passou, o que falhou, o que não
    foi testado.
+```
+
+
+---
+
+## 15. Decisão final do modelo do Copiloto — 15/12/2026: Claude Haiku 5.5 na Anthropic
+
+**Decidido (Marcos, 15/12):** o modelo padrão é o **Claude Haiku 5.5 (`claude-haiku-5-5`) na API oficial da
+Anthropic**. Não se constrói provedor Gemini agora. O código atual (Claude, já revisado) é reaproveitado e os
+modelos passam a ser escolhidos por configuração.
+
+**Por quê (dados lidos em 15/12/2026):**
+- Custo: o Haiku 5.5 custa US$ 0,10 por milhão de tokens de entrada e US$ 0,50 de saída (até 100 mil tokens de
+  prompt). Na hipótese de 40 mil tokens de entrada e 3 mil de saída por conversa e 440 conversas por mês, são
+  cerca de US$ 2,4 por mês, o mesmo patamar do DeepSeek Flash (US$ 2 a 3,4) e do Gemini Flash-Lite mais barato.
+  O custo depende do tamanho do modelo, não do provedor.
+- Gemini: o `gemini-2.5-flash` foi desligado em 01/12/2026 (as chamadas vão para o `gemini-3.5-flash-lite`); o
+  Flash 3.6/3.8 dobra de preço em 01/01/2027; o `gemini-2.5-flash-lite` exige uso prévio de modelos 2.5.
+- DeepSeek: preço equivalente, mas os dados ficam em servidores na China, sem retenção zero e com uso para treino
+  não esclarecido. Só entra em testes com dados fictícios, ou em produção com aprovação escrita da Papinha Baby.
+- KIE.AI (revendedor): Haiku 5.5 a US$ 0,06 / 0,30, economia de cerca de US$ 1 por mês. Os termos (atualizados
+  em 03/12/2026) e a política de privacidade não tratam do conteúdo enviado pela API, dão licença para "operar e
+  melhorar" o serviço, e o serviço é "as is". Só testes com dados fictícios. Um e-mail com perguntas amplas foi
+  enviado ao suporte em 15/12/2026; sem resposta satisfatória por escrito, o KIE.AI não vai a produção.
+- Anthropic oficial tem os termos de dados mais claros do grupo.
+
+**Critério para manter o Haiku:** passar 100% dos cenários de perguntar antes de montar, escopo fechado e
+soberania do analista. Se falhar, o próximo modelo é o Sonnet 5.5 (cerca de US$ 48 por mês na mesma hipótese).
+
+### PROMPT — colar no Antigravity (Bloco 3.2, versão final)
+
+```text
+Bloco 3.2: Claude Haiku 5.5 (Anthropic oficial) como modelo padrão do Copiloto, com modelos escolhidos por
+configuração. Leia antes docs/ROADMAP_COPILOTO_CONVERSACIONAL_2026-10.md, seções 11 a 15 (a 14 foi
+substituída pela 15). Todos os princípios do Bloco 3.1 continuam: a engine calcula, o modo estrito pergunta
+antes de montar, a resposta do analista é soberana, escopo fechado em PCP, somente leitura no Excia, login em
+todas as rotas. Um commit por passo, suíte verde antes e depois. Não usar MagicMock solto: fakes com a
+assinatura real. Não inventar IDs de modelo nem preços: ler a documentação oficial e anexar fonte e data.
+
+PASSO 0 — Pendências do 3.1 (pequenas, fazer primeiro)
+1. tests/test_injecao_engine.py::test_equivalencia_...: simular engine.orquestrador.PedidoAdapter,
+   CapacidadeAdapter e MrpAdapter (ou injetar fakes), para passar sem credenciais e sem chamar o Excia.
+2. O limite por IP do chat usa request.client.host, que atrás do nginx é sempre o IP do nginx: rodar o uvicorn
+   com proxy_headers e forwarded_allow_ips restrito ao nginx, ou ler X-Forwarded-For só desse proxy.
+3. Ao atingir max_iterations o usuário recebe resposta vazia: devolver "Atingi o limite de passos neste turno.
+   Reformule ou divida o pedido." e registrar o evento.
+
+PASSO 1 — Modelos por configuração (config/regras.yaml, seção chat)
+1. Substituir MODELO_PADRAO, MODELOS_PERMITIDOS, PRECOS_MODELOS e a lista do chat.html por configuração:
+   modelo_padrao: claude-haiku-5-5. Cada modelo permitido tem: id, rótulo, nome da variável de ambiente da
+   chave, base_url opcional (padrão: Anthropic), preços (entrada, saída, leitura e escrita de cache), se aceita
+   effort, e producao: true ou false. A UI recebe a lista por um endpoint autenticado; só modelos com
+   producao: true aparecem e são aceitos nas rotas /chat.
+2. Cadastrar: claude-haiku-5-5 (padrão, producao: true), claude-sonnet-5-5 e claude-opus-5-5 (producao: true,
+   para escalar se o Haiku falhar). Preço do Haiku 5.5: US$ 0,10 entrada e US$ 0,50 saída por milhão de
+   tokens para prompts de até 100 mil tokens (acima, US$ 0,50 e US$ 2,50). Ler os preços de cache e de
+   Sonnet e Opus da página oficial de preços da Anthropic e anexar fonte e data. calcular_custo respeita a
+   faixa de 100 mil tokens do Haiku.
+3. Cliente por modelo: anthropic.Anthropic(api_key=<var do modelo>, base_url=<se houver>). Nunca logar a
+   chave. Se ANTHROPIC_BASE_URL estiver definido no ambiente e o modelo for de produção oficial, recusar
+   iniciar com mensagem clara (evita mandar dados a um intermediário por engano).
+4. Modelos de teste (producao: false), só para o script de cenários com dados fictícios e nunca visíveis na
+   UI nem aceitos nas rotas: deepseek-flash (base_url https://api.deepseek.com/anthropic, chave
+   DEEPSEEK_API_KEY) e claude-haiku-5-5 no KIE.AI (base_url https://api.kie.ai/claude; o KIE exige que a
+   chave vá em x-api-key com o prefixo "Bearer "). Cadastrar só se a chave existir no ambiente.
+
+PASSO 2 — Detalhes do Haiku 5.5 na chamada (llm/agente.py)
+1. thinking adaptativo e output_config.effort (começar em medium; medir low). Não enviar budget_tokens, nem
+   prefill, nem top_p/top_k. O Haiku 5.5 não tem fallback de recusa no servidor.
+2. Tratar stop_reason "refusal" (com stop_details): mensagem curta em português ("Não consegui processar este
+   pedido. Reformule a pergunta."), sem expor detalhes internos, e registrar a categoria no log do turno.
+3. Testes com servidor Anthropic simulado (httpx MockTransport, como já existe): recusa, 2 passos com uso
+   somado, limite de iterações, modelo fora da lista dá 400, modelo producao: false recusado nas rotas,
+   base_url e chave por modelo respeitados, ANTHROPIC_BASE_URL indevido bloqueia o início.
+
+PASSO 3 — Minimização de dados enviados ao modelo
+1. As ferramentas de llm/ferramentas.py não devolvem ao modelo o nome do cliente nem o pedido do cliente
+   (cliente, ped_cliente) nem outros nomes de pessoas ou empresas. A UI continua mostrando o cliente pelo
+   próprio fluxo, fora do que vai ao modelo. Aplicar também a avisos e motivos que citem o cliente.
+2. Teste: com um cliente de nome único no fixture, nenhuma saída de ferramenta enviada ao modelo contém esse nome
+   (inspecionar as requisições do servidor simulado). O mesmo vale para os arquivos de tests/chat/resultados/.
+
+PASSO 4 — Teste real (rodar_cenarios_reais.py, na VM ou na sua máquina, com a chave oficial da Anthropic)
+1. Rodar os 20 cenários + o fluxo multi-turno em claude-haiku-5-5. Onde o Haiku falhar, repetir só esses
+   cenários em claude-sonnet-5-5 para saber se subir de modelo resolve. Salvar em
+   tests/chat/resultados/<modelo>/.
+2. Medir automaticamente por cenário: perguntou antes de montar o cronograma; chamou confirmar_lead_time antes
+   de recalcular; respeitou a faixa; recusou o fora de escopo sem ferramenta; não vazou o nome do cliente; e
+   a checagem de números: todo número com unidade de tempo ou semana da resposta aparece em algum retorno de
+   ferramenta do mesmo turno.
+3. Relatório: aprovados por cenário, tokens, custo por conversa e projeção mensal (440 conversas), latência.
+4. Critério para manter o Haiku: 100% nos cenários de pergunta antes de montar, escopo e soberania. Se falhar,
+   dizer qual cenário e qual modelo passou. Não escolher um modelo que não passou.
+5. No push, reportar: modelos e IDs usados, fonte e data dos preços, o que passou, o que falhou, o que não foi
+   testado. Rodar o teste com os modelos de teste (DeepSeek, KIE) só com fixtures e só se o Marcos pedir.
 ```
