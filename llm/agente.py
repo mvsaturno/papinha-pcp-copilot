@@ -49,6 +49,7 @@ from llm.persistencia_chat import (
     obter_historico,
     registrar_uso,
     calcular_custo,
+    calcular_custo_chamadas,
     carregar_config_modelos,
     obter_modelo_padrao,
     DEFAULT_CHAT_DB_PATH,
@@ -126,11 +127,16 @@ def _carregar_config_chat() -> Tuple[int, float]:
     return MAX_ITERATIONS_PADRAO, TIMEOUT_TURNO_SEGUNDOS
 
 
-def _somar_usage(acumulado: Dict[str, int], msg: Any) -> None:
-    """Acumula os tokens de usage de uma mensagem retornada pelo runner."""
+def _somar_usage(
+    acumulado: Dict[str, int],
+    msg: Any,
+    chamadas_usage: Optional[List[Dict[str, int]]] = None,
+) -> None:
+    """Acumula os tokens de usage de uma mensagem retornada pelo runner e registra o uso por chamada."""
     usage = getattr(msg, "usage", None)
     if not usage:
         return
+    uso_chamada = {"entrada": 0, "saida": 0, "cache_leitura": 0, "cache_criacao": 0}
     for dest, attr in (
         ("entrada", "input_tokens"),
         ("saida", "output_tokens"),
@@ -139,7 +145,11 @@ def _somar_usage(acumulado: Dict[str, int], msg: Any) -> None:
     ):
         val = getattr(usage, attr, 0)
         if isinstance(val, (int, float)):
-            acumulado[dest] += int(val)
+            iv = int(val)
+            uso_chamada[dest] = iv
+            acumulado[dest] += iv
+    if chamadas_usage is not None:
+        chamadas_usage.append(uso_chamada)
 
 
 def obter_prompt_sistema_completo() -> str:
@@ -380,6 +390,7 @@ def executar_turno_chat(
         runner = client.beta.messages.tool_runner(**runner_kwargs)
 
         tokens_acumulados = {"entrada": 0, "saida": 0, "cache_leitura": 0, "cache_criacao": 0}
+        chamadas_usage: List[Dict[str, int]] = []
         final_msg = None
         passos = 0
 
@@ -394,11 +405,11 @@ def executar_turno_chat(
                 final_msg = step.get_final_message()
             else:
                 final_msg = step
-            _somar_usage(tokens_acumulados, final_msg)
+            _somar_usage(tokens_acumulados, final_msg, chamadas_usage)
 
         if passos == 0:
             final_msg = runner.until_done()
-            _somar_usage(tokens_acumulados, final_msg)
+            _somar_usage(tokens_acumulados, final_msg, chamadas_usage)
 
         latencia_ms = int((time.time() - t0) * 1000)
 
@@ -423,13 +434,7 @@ def executar_turno_chat(
         tokens_cache_read = tokens_acumulados["cache_leitura"]
         tokens_cache_create = tokens_acumulados["cache_criacao"]
 
-        custo = calcular_custo(
-            modelo=modelo_ativo,
-            tokens_entrada=tokens_in,
-            tokens_saida=tokens_out,
-            tokens_cache_leitura=tokens_cache_read,
-            tokens_cache_criacao=tokens_cache_create,
-        )
+        custo = calcular_custo_chamadas(modelo_ativo, chamadas_usage)
 
         # Detecta e atualiza pedido ativo
         pedido_ativo = _detectar_e_atualizar_pedido_ativo(session_id, chamadas_ferramentas, db_path=db_path)
@@ -571,6 +576,7 @@ def transmitir_turno_chat(
         ferramentas_emitidas_idx = 0
         texto_acumulado = ""
         tokens_acumulados = {"entrada": 0, "saida": 0, "cache_leitura": 0, "cache_criacao": 0}
+        chamadas_usage_stream: List[Dict[str, int]] = []
         passos = 0
         final_msg = None
 
@@ -592,10 +598,10 @@ def transmitir_turno_chat(
 
             if hasattr(stream, "get_final_message"):
                 final_msg = stream.get_final_message()
-                _somar_usage(tokens_acumulados, final_msg)
+                _somar_usage(tokens_acumulados, final_msg, chamadas_usage_stream)
             else:
                 final_msg = stream
-                _somar_usage(tokens_acumulados, stream)
+                _somar_usage(tokens_acumulados, stream, chamadas_usage_stream)
 
             # Após cada iteração de stream, emite novas ferramentas concluídas
             while ferramentas_emitidas_idx < len(chamadas_ferramentas):
@@ -611,7 +617,7 @@ def transmitir_turno_chat(
 
         if passos == 0:
             final_msg = runner.until_done()
-            _somar_usage(tokens_acumulados, final_msg)
+            _somar_usage(tokens_acumulados, final_msg, chamadas_usage_stream)
         latencia_ms = int((time.time() - t0) * 1000)
 
         texto_antes = texto_acumulado
@@ -631,13 +637,7 @@ def transmitir_turno_chat(
         tokens_cache_read = tokens_acumulados["cache_leitura"]
         tokens_cache_create = tokens_acumulados["cache_criacao"]
 
-        custo = calcular_custo(
-            modelo=modelo_ativo,
-            tokens_entrada=tokens_in,
-            tokens_saida=tokens_out,
-            tokens_cache_leitura=tokens_cache_read,
-            tokens_cache_criacao=tokens_cache_create,
-        )
+        custo = calcular_custo_chamadas(modelo_ativo, chamadas_usage_stream)
 
         pedido_ativo = _detectar_e_atualizar_pedido_ativo(session_id, chamadas_ferramentas, db_path=db_path)
 

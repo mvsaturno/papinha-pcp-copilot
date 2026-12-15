@@ -100,6 +100,28 @@ def calcular_custo(
     return round(custo, 6)
 
 
+def calcular_custo_chamadas(
+    modelo: str,
+    chamadas_usage: List[Dict[str, int]],
+    regras_path: Optional[Path] = None,
+) -> float:
+    """
+    Calcula o custo total de um turno somando o custo individual de cada chamada ao modelo
+    (garantindo que a faixa de 100k tokens do Haiku seja avaliada por requisição, não na soma).
+    """
+    total = 0.0
+    for u in chamadas_usage:
+        total += calcular_custo(
+            modelo=modelo,
+            tokens_entrada=int(u.get("entrada", 0) or 0),
+            tokens_saida=int(u.get("saida", 0) or 0),
+            tokens_cache_leitura=int(u.get("cache_leitura", 0) or 0),
+            tokens_cache_criacao=int(u.get("cache_criacao", 0) or 0),
+            regras_path=regras_path,
+        )
+    return round(total, 6)
+
+
 from contextlib import contextmanager
 
 

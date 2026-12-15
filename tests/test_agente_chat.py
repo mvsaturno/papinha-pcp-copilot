@@ -581,3 +581,79 @@ def test_minimizacao_dados_cliente_nao_vaza_ao_modelo(tmp_path):
     assert ped_cliente_unico not in tudo_enviado
     assert nome_cliente_unico not in str(res["ferramentas_chamadas"])
     assert ped_cliente_unico not in str(res["ferramentas_chamadas"])
+
+
+def test_custo_haiku_por_chamada_nao_na_soma_do_turno(tmp_path):
+    import httpx2 as httpx
+    import anthropic
+
+    db_test = tmp_path / "chat_custo_chamada.db"
+    chamadas_6 = {"n": 0}
+
+    def handler_6_chamadas(request: httpx.Request) -> httpx.Response:
+        chamadas_6["n"] += 1
+        eh_ultima = chamadas_6["n"] == 6
+        stop_reason = "end_turn" if eh_ultima else "tool_use"
+        if eh_ultima:
+            bloco = [
+                'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+                'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Concluído."}}\n\n',
+            ]
+        else:
+            bloco = [
+                f'event: content_block_start\ndata: {{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","id":"toolu_{chamadas_6["n"]}","name":"explicar_regra","input":{{}}}}}}\n\n',
+                'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"nome\\": \\"buffer\\"}"}}\n\n',
+            ]
+        eventos = [
+            f'event: message_start\ndata: {{"type":"message_start","message":{{"id":"msg_{chamadas_6["n"]}","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{{"input_tokens":20000,"output_tokens":1}}}}}}\n\n',
+            *bloco,
+            'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+            f'event: message_delta\ndata: {{"type":"message_delta","delta":{{"stop_reason":"{stop_reason}","stop_sequence":null}},"usage":{{"output_tokens":500}}}}\n\n',
+            'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content="".join(eventos).encode("utf-8"))
+
+    client_6 = anthropic.Anthropic(
+        api_key="sk-ant-test",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler_6_chamadas)),
+    )
+    res_6 = executar_turno_chat(
+        session_id="sessao-6-chamadas",
+        mensagem_usuario="Teste 6 chamadas",
+        usuario="alexandre",
+        modelo="claude-haiku-5-5",
+        db_path=db_test,
+        client=client_6,
+    )
+    assert chamadas_6["n"] == 6
+    assert res_6["tokens"]["entrada"] == 120_000
+    assert res_6["tokens"]["saida"] == 3_000
+    # 6 chamadas de 20k in + 500 out => 6 * $0.00225 = $0.0135 (não $0.0675)
+    assert res_6["custo_estimado"] == pytest.approx(0.0135, rel=1e-6)
+
+    # Uma única chamada de 120k entrada + 500 saída entra na faixa >100k ($0.50 / $2.50)
+    def handler_120k(request: httpx.Request) -> httpx.Response:
+        eventos = [
+            'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_120k","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":120000,"output_tokens":1}}}\n\n',
+            'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Ok."}}\n\n',
+            'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+            'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":500}}\n\n',
+            'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content="".join(eventos).encode("utf-8"))
+
+    client_120k = anthropic.Anthropic(
+        api_key="sk-ant-test",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler_120k)),
+    )
+    res_120k = executar_turno_chat(
+        session_id="sessao-120k",
+        mensagem_usuario="Teste 120k",
+        usuario="alexandre",
+        modelo="claude-haiku-5-5",
+        db_path=db_test,
+        client=client_120k,
+    )
+    # (120000*0.50 + 500*2.50) / 1e6 = 0.06125
+    assert res_120k["custo_estimado"] == pytest.approx(0.06125, rel=1e-6)
