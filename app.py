@@ -82,19 +82,25 @@ async def startup_event():
 
 
 def _obter_ip_cliente(request: Request) -> str:
-    """Retorna o IP real do cliente, aceitando X-Forwarded-For apenas de proxies confiáveis (ex: nginx local)."""
+    """
+    Retorna o IP real do cliente, aceitando X-Real-IP ou o último IP confiável do X-Forwarded-For
+    apenas quando a conexão direta vem de um proxy confiável (nginx local ou gateway Docker).
+    """
     trusted_env = os.getenv("TRUSTED_PROXY_IPS", "127.0.0.1,::1")
     trusted = {ip.strip() for ip in trusted_env.split(",") if ip.strip()}
     peer_ip = request.client.host if request.client else "127.0.0.1"
     if peer_ip in trusted:
-        xff = request.headers.get("x-forwarded-for", "")
-        if xff:
-            primeiro = xff.split(",")[0].strip()
-            if primeiro:
-                return primeiro
         x_real = request.headers.get("x-real-ip", "").strip()
         if x_real:
             return x_real
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff:
+            partes = [p.strip() for p in xff.split(",") if p.strip()]
+            for ip in reversed(partes):
+                if ip not in trusted:
+                    return ip
+            if partes:
+                return partes[-1]
     return peer_ip
 
 

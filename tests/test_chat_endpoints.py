@@ -313,9 +313,13 @@ def test_obter_ip_cliente_respeita_proxy_confiavel():
             self.client = _Client(host)
             self.headers = headers
 
-    # Proxy confiável (127.0.0.1) -> usa X-Forwarded-For
-    req_nginx = _Req("127.0.0.1", {"x-forwarded-for": "203.0.113.5, 127.0.0.1"})
-    assert app_module._obter_ip_cliente(req_nginx) == "203.0.113.5"
+    # Proxy confiável (127.0.0.1) -> ignora ponta esquerda forjada e usa o último IP adicionado pelo proxy
+    req_nginx = _Req("127.0.0.1", {"x-forwarded-for": "9.9.9.9, 203.0.113.7"})
+    assert app_module._obter_ip_cliente(req_nginx) == "203.0.113.7"
+
+    # Proxy confiável com X-Real-IP definido pelo nginx ($remote_addr)
+    req_real = _Req("127.0.0.1", {"x-real-ip": "203.0.113.8", "x-forwarded-for": "9.9.9.9, 203.0.113.7"})
+    assert app_module._obter_ip_cliente(req_real) == "203.0.113.8"
 
     # Cliente direto não confiável -> ignora X-Forwarded-For
     req_direto = _Req("198.51.100.10", {"x-forwarded-for": "1.2.3.4"})

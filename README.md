@@ -61,7 +61,20 @@ Acesse no navegador:
 - **Copiloto Conversacional Direto**: `http://localhost:8000/chat`
 - **Painel Administrativo & Gestão de Custos**: `http://localhost:8000/admin`
 
-### 3. Rodar a Suíte de Testes Automatizados
+### 3. Proxy Reverso (nginx + Docker)
+Quando o container roda atrás do nginx no host, o par TCP visto pelo Uvicorn é o gateway da rede Docker (`172.x.0.1`, ex.: `172.17.0.1` ou o gateway da rede compose), e não `127.0.0.1`.
+Defina no `.env` (lido pelo `docker-compose.yml`):
+```env
+TRUSTED_PROXY_IPS=172.17.0.1,127.0.0.1
+FORWARDED_ALLOW_IPS=172.17.0.1,127.0.0.1
+```
+E no bloco `location` do nginx configure:
+```nginx
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+### 4. Rodar a Suíte de Testes Automatizados
 O projeto conta com mais de 135 testes automatizados (unitários, golden tests, isolamento de imports AST e cenários ponta a ponta):
 ```bash
 python -m pytest tests/ -q
