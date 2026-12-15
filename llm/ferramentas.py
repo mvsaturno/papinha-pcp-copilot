@@ -39,11 +39,26 @@ def _erro_estruturado(msg: str) -> dict:
 # 1. buscar_pedido
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _sanitizar_texto_cliente(texto: str, pedido: Any) -> str:
+    """Remove o nome do cliente e o código de pedido do cliente de avisos/motivos enviados ao modelo."""
+    if not texto or pedido is None:
+        return texto
+    resultado = str(texto)
+    for campo, substituto in (
+        (getattr(pedido, "cliente", None), "[CLIENTE]"),
+        (getattr(pedido, "ped_cliente", None), "[PED_CLIENTE]"),
+    ):
+        val = str(campo or "").strip()
+        if val:
+            resultado = re.sub(re.escape(val), substituto, resultado, flags=re.IGNORECASE)
+    return resultado
+
+
 def buscar_pedido(numero: str) -> dict:
     """
     Busca os dados de um pedido de vendas no Excia por número.
-    Retorna resumo com cliente, datas de emissão e entrega, coleção, linhas de produtos
-    e ordens de fabricação (OFs) existentes vinculadas.
+    Retorna resumo com datas de emissão e entrega, coleção, linhas de produtos
+    e ordens de fabricação (OFs) existentes vinculadas (sem dados pessoais/cliente).
     """
     try:
         num_limpo = str(numero).strip()
@@ -74,18 +89,21 @@ def buscar_pedido(numero: str) -> dict:
                 "codigo": op.get("codigo"),
             })
 
+        avisos_sanitizados = [
+            _sanitizar_texto_cliente(a, ctx.pedido)
+            for a in (ctx.pedido.avisos_parsing or [])
+        ]
+
         return {
             "sucesso": True,
             "numero": ctx.pedido.numero,
-            "cliente": ctx.pedido.cliente,
-            "ped_cliente": ctx.pedido.ped_cliente,
             "emissao": formatar_data_br(ctx.pedido.emissao),
             "entrega": formatar_data_br(ctx.pedido.entrega),
             "colecao": ctx.pedido.colecao,
             "total_linhas": len(ctx.linhas),
             "linhas": linhas_resumo,
             "ofs_vinculadas": ofs_resumo,
-            "avisos": ctx.pedido.avisos_parsing,
+            "avisos": avisos_sanitizados,
         }
     except ValueError as e:
         return _erro_estruturado(str(e))
@@ -175,7 +193,7 @@ def _carregar_regras_cfg() -> dict:
     return {}
 
 
-def _serializar_card_cronograma(num: str, card) -> dict:
+def _serializar_card_cronograma(num: str, card, pedido: Any = None) -> dict:
     """Converte um CardPedido (pendente ou ok) no payload estruturado de montar_cronograma."""
     if card.pendencia_lead_time:
         faltantes = card.pendencia_lead_time.setores_faltantes
@@ -251,6 +269,9 @@ def _serializar_card_cronograma(num: str, card) -> dict:
     semana_w = janela.semana_w if janela else (crono_otimista.semana_fim_aass if crono_otimista else card.semana_alvo)
     semana_z = janela.semana_z if janela else (crono_pessimista.semana_fim_aass if crono_pessimista else card.semana_alvo)
 
+    motivos_sanitizados = [_sanitizar_texto_cliente(m, pedido) for m in (card.motivos or [])]
+    sugestao_sanitizada = _sanitizar_texto_cliente(card.sugestao or "", pedido)
+
     return {
         "sucesso": True,
         "status": "ok",
@@ -261,8 +282,8 @@ def _serializar_card_cronograma(num: str, card) -> dict:
         "semana_w": semana_w,
         "semana_z": semana_z,
         "veredito": card.veredito,
-        "motivos": card.motivos,
-        "sugestao": card.sugestao,
+        "motivos": motivos_sanitizados,
+        "sugestao": sugestao_sanitizada,
         "sugestao_semana": card.sugestao_semana,
         "lead_time_sugerido_nao_confirmado": card.lead_time_sugerido_nao_confirmado,
         "cronograma_otimista": {
@@ -337,9 +358,9 @@ def montar_cronograma(
                 )
 
         if len(cards) == 1:
-            return _serializar_card_cronograma(num, cards[0])
+            return _serializar_card_cronograma(num, cards[0], pedido=ctx.pedido)
 
-        resultados_por_linha = [_serializar_card_cronograma(num, c) for c in cards]
+        resultados_por_linha = [_serializar_card_cronograma(num, c, pedido=ctx.pedido) for c in cards]
         alguma_pendente = any(r.get("status") != "ok" for r in resultados_por_linha)
         primeiro = resultados_por_linha[0]
         saida = dict(primeiro)
@@ -441,7 +462,6 @@ def confirmar_lead_time(
             "setor": st,
             "dias_min": d_min,
             "dias_max": d_max,
-            "confirmado_por": confirmado_por,
             "mensagem": f"Lead time de {st} para artigo {cod} confirmado com sucesso: {d_min} a {d_max} dias.",
         }
     except Exception as e:

@@ -366,7 +366,7 @@ def test_confirmar_lead_time_usa_usuario_sessao_e_valida_mensagem_origem(tmp_pat
             # Valor presente na mensagem do turno é gravado com usuario da sessão e mensagem_origem
             res_ok = confirmar_lead_time("01463009", "CORTE", 4, 6)
             assert res_ok["sucesso"] is True
-            assert res_ok["confirmado_por"] == "marcos.pcp"
+            assert "confirmado_por" not in res_ok
         finally:
             resetar_contexto_turno_chat(tok)
 
@@ -489,3 +489,95 @@ def test_base_url_chave_por_modelo_e_bloqueio_anthropic_base_url(monkeypatch):
     assert cli_kie.api_key == "Bearer kie-key-456"
     assert str(cli_kie.base_url).startswith("https://api.kie.ai/claude")
     assert cfg_kie["producao"] is False
+
+
+def test_minimizacao_dados_cliente_nao_vaza_ao_modelo(tmp_path):
+    from datetime import date
+    import httpx2 as httpx
+    import anthropic
+    from engine.models import Pedido, LinhaPedido, CapacidadeSemanal
+    from engine.contexto import ContextoPedido
+
+    db_test = tmp_path / "chat_minimizacao.db"
+    nome_cliente_unico = "CONFECCAO_SIGILOSA_XYZ_LTDA"
+    ped_cliente_unico = "PED_CLI_SECRETO_999"
+
+    linha = LinhaPedido(
+        ordem="1",
+        codigo="01463009",
+        descricao="VESTIDO MEIA MALHA",
+        cor="0001",
+        desc_cor="ROSA",
+        grade={"P": 100.0},
+        qtde_total=100.0,
+    )
+    linha.fases_dinamicas = ["CORTE"]
+    ped = Pedido(
+        numero="107487",
+        ped_cliente=ped_cliente_unico,
+        emissao=date(2026, 9, 1),
+        entrega=date(2026, 11, 20),
+        cliente=nome_cliente_unico,
+        colecao="VERAO",
+        linhas=[linha],
+        avisos_parsing=[f"Aviso para {nome_cliente_unico} ({ped_cliente_unico})"],
+    )
+    ctx = ContextoPedido(
+        numero_pedido="107487",
+        pedido=ped,
+        mrp=[],
+        capacidade_semanal=CapacidadeSemanal(periodos={}),
+        parametros={},
+    )
+
+    requisicoes_capturadas: list[str] = []
+    chamadas_http = {"n": 0}
+
+    def _sse_step1() -> bytes:
+        eventos = [
+            'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_m1","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":40,"output_tokens":1}}}\n\n',
+            'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_m1","name":"buscar_pedido","input":{}}}\n\n',
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"numero\\": \\"107487\\"}"}}\n\n',
+            'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+            'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":10}}\n\n',
+            'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]
+        return "".join(eventos).encode("utf-8")
+
+    def _sse_step2() -> bytes:
+        eventos = [
+            'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_m2","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":60,"output_tokens":1}}}\n\n',
+            'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Pedido 107487 consultado."}}\n\n',
+            'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+            'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":12}}\n\n',
+            'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]
+        return "".join(eventos).encode("utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requisicoes_capturadas.append(request.content.decode("utf-8", errors="ignore"))
+        chamadas_http["n"] += 1
+        body = _sse_step1() if chamadas_http["n"] == 1 else _sse_step2()
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    transport = httpx.MockTransport(handler)
+    client = anthropic.Anthropic(api_key="sk-ant-test", http_client=httpx.Client(transport=transport))
+
+    with patch("llm.ferramentas.carregar_contexto", autospec=True, return_value=ctx):
+        res = executar_turno_chat(
+            session_id="sessao-minimizacao",
+            mensagem_usuario="Analise o pedido 107487",
+            usuario="alexandre",
+            modelo="claude-haiku-5-5",
+            db_path=db_test,
+            client=client,
+        )
+
+    assert res["sucesso"] is True
+    assert len(requisicoes_capturadas) == 2
+    tudo_enviado = "\n".join(requisicoes_capturadas)
+    assert nome_cliente_unico not in tudo_enviado
+    assert ped_cliente_unico not in tudo_enviado
+    assert nome_cliente_unico not in str(res["ferramentas_chamadas"])
+    assert ped_cliente_unico not in str(res["ferramentas_chamadas"])

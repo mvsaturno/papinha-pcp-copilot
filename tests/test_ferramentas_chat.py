@@ -97,7 +97,8 @@ def test_buscar_pedido(mock_pedido_107487):
     res = buscar_pedido("107487")
     assert res["sucesso"] is True
     assert res["numero"] == "107487"
-    assert res["cliente"] == "CLIENTE TESTE"
+    assert "cliente" not in res
+    assert "ped_cliente" not in res
     assert len(res["linhas"]) == 1
     assert res["linhas"][0]["codigo"] == "01463009"
 
