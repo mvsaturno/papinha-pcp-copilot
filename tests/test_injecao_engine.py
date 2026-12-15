@@ -75,10 +75,13 @@ def mock_adapters_107487():
         saldo=90.0,
     )
 
-    with patch("engine.carregador.PedidoAdapter") as mock_ped_cls, \
-         patch("engine.carregador.CapacidadeAdapter") as mock_cap_cls, \
-         patch("engine.carregador.MrpAdapter") as mock_mrp_cls, \
-         patch("engine.carregador.FluxoAdapter") as mock_fl_cls:
+    with patch("engine.carregador.PedidoAdapter", autospec=True) as mock_ped_cls, \
+         patch("engine.carregador.CapacidadeAdapter", autospec=True) as mock_cap_cls, \
+         patch("engine.carregador.MrpAdapter", autospec=True) as mock_mrp_cls, \
+         patch("engine.carregador.FluxoAdapter", autospec=True) as mock_fl_cls, \
+         patch("engine.orquestrador.PedidoAdapter", new=mock_ped_cls), \
+         patch("engine.orquestrador.CapacidadeAdapter", new=mock_cap_cls), \
+         patch("engine.orquestrador.MrpAdapter", new=mock_mrp_cls):
 
         mock_ped_cls.return_value.buscar_pedido.return_value = mock_ped
         mock_cap_cls.return_value.buscar_capacidade.return_value = mock_cap

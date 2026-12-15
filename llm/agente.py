@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import functools
 import json
+import logging
 import os
 import time
 from datetime import datetime
@@ -66,6 +67,9 @@ MAX_TOKENS_STREAMING = 64000
 TIMEOUT_TURNO_SEGUNDOS = 90.0
 MAX_HISTORICO_TURNOS = 40
 MAX_ITERATIONS_PADRAO = 10
+MSG_LIMITE_ITERACOES = "Atingi o limite de passos neste turno. Reformule ou divida o pedido."
+
+logger = logging.getLogger(__name__)
 
 
 def _carregar_config_chat() -> Tuple[int, float]:
@@ -324,6 +328,19 @@ def executar_turno_chat(
                 if getattr(block, "type", None) == "text":
                     texto_resposta += getattr(block, "text", "")
 
+        limite_iteracoes_atingido = False
+        if not texto_resposta.strip() and (
+            passos >= max_iterations or getattr(final_msg, "stop_reason", None) == "tool_use"
+        ):
+            limite_iteracoes_atingido = True
+            texto_resposta = MSG_LIMITE_ITERACOES
+            logger.warning(
+                "Limite de iterações (%s) atingido na sessão %s (modelo=%s)",
+                max_iterations,
+                session_id,
+                modelo_ativo,
+            )
+
         tokens_in = tokens_acumulados["entrada"]
         tokens_out = tokens_acumulados["saida"]
         tokens_cache_read = tokens_acumulados["cache_leitura"]
@@ -380,6 +397,7 @@ def executar_turno_chat(
             "latencia_ms": latencia_ms,
             "pedido_ativo": pedido_ativo,
             "modelo": modelo_ativo,
+            "limite_iteracoes_atingido": limite_iteracoes_atingido,
         }
 
     except Exception as exc:
@@ -467,6 +485,7 @@ def transmitir_turno_chat(
         texto_acumulado = ""
         tokens_acumulados = {"entrada": 0, "saida": 0, "cache_leitura": 0, "cache_criacao": 0}
         passos = 0
+        final_msg = None
 
         # O runner em modo stream itera sobre cada stream de resposta
         for stream in runner:
@@ -485,8 +504,10 @@ def transmitir_turno_chat(
                         yield {"tipo": "delta", "texto": t_delta}
 
             if hasattr(stream, "get_final_message"):
-                _somar_usage(tokens_acumulados, stream.get_final_message())
+                final_msg = stream.get_final_message()
+                _somar_usage(tokens_acumulados, final_msg)
             else:
+                final_msg = stream
                 _somar_usage(tokens_acumulados, stream)
 
             # Após cada iteração de stream, emite novas ferramentas concluídas
@@ -505,6 +526,20 @@ def transmitir_turno_chat(
             final_msg = runner.until_done()
             _somar_usage(tokens_acumulados, final_msg)
         latencia_ms = int((time.time() - t0) * 1000)
+
+        limite_iteracoes_atingido = False
+        if not texto_acumulado.strip() and (
+            passos >= max_iterations or getattr(final_msg, "stop_reason", None) == "tool_use"
+        ):
+            limite_iteracoes_atingido = True
+            texto_acumulado = MSG_LIMITE_ITERACOES
+            logger.warning(
+                "Limite de iterações (%s) atingido no stream da sessão %s (modelo=%s)",
+                max_iterations,
+                session_id,
+                modelo_ativo,
+            )
+            yield {"tipo": "delta", "texto": texto_acumulado}
 
         tokens_in = tokens_acumulados["entrada"]
         tokens_out = tokens_acumulados["saida"]
@@ -559,6 +594,7 @@ def transmitir_turno_chat(
             "latencia_ms": latencia_ms,
             "pedido_ativo": pedido_ativo,
             "modelo": modelo_ativo,
+            "limite_iteracoes_atingido": limite_iteracoes_atingido,
         }
 
     except Exception as exc:

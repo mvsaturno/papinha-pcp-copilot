@@ -267,3 +267,22 @@ def test_limpeza_streams_expirados(env_chat):
     assert removidos == 1
     assert "stream-antigo" not in app_module._CHAT_STREAM_QUEUES
     assert "stream-novo" in app_module._CHAT_STREAM_QUEUES
+
+
+def test_obter_ip_cliente_respeita_proxy_confiavel():
+    class _Client:
+        def __init__(self, host):
+            self.host = host
+
+    class _Req:
+        def __init__(self, host, headers):
+            self.client = _Client(host)
+            self.headers = headers
+
+    # Proxy confiável (127.0.0.1) -> usa X-Forwarded-For
+    req_nginx = _Req("127.0.0.1", {"x-forwarded-for": "203.0.113.5, 127.0.0.1"})
+    assert app_module._obter_ip_cliente(req_nginx) == "203.0.113.5"
+
+    # Cliente direto não confiável -> ignora X-Forwarded-For
+    req_direto = _Req("198.51.100.10", {"x-forwarded-for": "1.2.3.4"})
+    assert app_module._obter_ip_cliente(req_direto) == "198.51.100.10"

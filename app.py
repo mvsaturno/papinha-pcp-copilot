@@ -80,6 +80,23 @@ async def startup_event():
     threading.Thread(target=_aquecer, daemon=True).start()
 
 
+def _obter_ip_cliente(request: Request) -> str:
+    """Retorna o IP real do cliente, aceitando X-Forwarded-For apenas de proxies confiáveis (ex: nginx local)."""
+    trusted_env = os.getenv("TRUSTED_PROXY_IPS", "127.0.0.1,::1")
+    trusted = {ip.strip() for ip in trusted_env.split(",") if ip.strip()}
+    peer_ip = request.client.host if request.client else "127.0.0.1"
+    if peer_ip in trusted:
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff:
+            primeiro = xff.split(",")[0].strip()
+            if primeiro:
+                return primeiro
+        x_real = request.headers.get("x-real-ip", "").strip()
+        if x_real:
+            return x_real
+    return peer_ip
+
+
 # ── Helpers de Autenticação ──────────────────────────────────────────────────
 def obter_usuario_logado(request: Request) -> Optional[dict]:
     """Retorna os dados do usuário autenticado a partir do cookie de sessão."""
@@ -107,7 +124,7 @@ async def auth_login(
     g_recaptcha_response: Optional[str] = Form(default=None, alias="g-recaptcha-response"),
 ):
     """Autentica o usuário, valida o reCAPTCHA e gera o cookie de sessão seguro."""
-    ip_cliente = request.client.host if request.client else "127.0.0.1"
+    ip_cliente = _obter_ip_cliente(request)
 
     # 1. Validar Google reCAPTCHA v2
     if g_recaptcha_response is not None:
@@ -327,7 +344,7 @@ async def endpoint_analisar_pedido(
         return JSONResponse(status_code=401, content={"erros_entrada": [{"campo": "auth", "mensagem": "Sessão expirada ou não autenticada. Faça login novamente."}]})
 
     # 1. Rate Limiting por IP para proteger a integração do ERP
-    ip_cliente = request.client.host if request.client else "127.0.0.1"
+    ip_cliente = _obter_ip_cliente(request)
     permitido, msg_rate = verificar_rate_limit(ip_cliente, limite_por_minuto=30)
     if not permitido:
         return JSONResponse(
@@ -532,7 +549,7 @@ async def chat_enviar_mensagem(request: Request):
         )
 
     username = user["username"]
-    ip_cliente = request.client.host if request.client else "127.0.0.1"
+    ip_cliente = _obter_ip_cliente(request)
 
     permitido_ip, msg_rate_ip = verificar_rate_limit(f"chat:ip:{ip_cliente}", limite_por_minuto=30)
     if not permitido_ip:
@@ -829,4 +846,11 @@ if __name__ == "__main__":
     print("  Acesse: http://localhost:8000")
     print("  Ctrl+C para encerrar")
     print("=" * 60)
-    uvicorn.run("app:app", host="0.0.0.0", port=8000, reload=False)
+    uvicorn.run(
+        "app:app",
+        host="0.0.0.0",
+        port=8000,
+        reload=False,
+        proxy_headers=True,
+        forwarded_allow_ips=os.getenv("FORWARDED_ALLOW_IPS", "127.0.0.1"),
+    )
