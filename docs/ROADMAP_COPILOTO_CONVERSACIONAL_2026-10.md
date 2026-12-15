@@ -1103,3 +1103,85 @@ PASSO 4 — Teste real (rodar_cenarios_reais.py, na VM ou na sua máquina, com a
 5. No push, reportar: modelos e IDs usados, fonte e data dos preços, o que passou, o que falhou, o que não foi
    testado. Rodar o teste com os modelos de teste (DeepSeek, KIE) só com fixtures e só se o Marcos pedir.
 ```
+
+---
+
+## 16. Revisão do Bloco 3.2 (commits `901df99`..`e9dc44c`, master `248c83e`, 15/12/2026) — Passos 0 a 3 aprovados com 5 ajustes
+
+Diff real lido e provas refeitas, sem chamar o modelo nem o Excia (servidor Anthropic simulado). Suíte: 157 de 158
+sem nenhuma credencial; a falha é o teste de sempre que exige as do Excia (`test_setor_adapter_lead_times`).
+
+**Provado:** o teste de equivalência passa offline; `/chat/modelos` lista só Haiku, Sonnet e Opus; `deepseek-flash`
+e `claude-haiku-5-5-kie` dão 400 nas rotas mesmo com as chaves no ambiente; o Haiku recebe `thinking` adaptativo e
+`effort` medium, sem `top_p`, `top_k` nem `budget_tokens`; recusa devolve a frase curta sem vazar categoria; o limite
+de 10 iterações devolve "Atingi o limite de passos neste turno"; o nome e o pedido do cliente não aparecem em
+nenhuma das 4 requisições ao modelo num fluxo com `buscar_pedido`, `montar_cronograma` e `listar_ofs`; a trava
+bloqueia `ANTHROPIC_BASE_URL=https://api.kie.ai/claude`.
+
+**Ajustes (nenhum bloqueia o teste real, todos pequenos):**
+1. `calcular_custo` compara a SOMA dos tokens do turno com o limite de 100 mil do Haiku, mas o limite vale por
+   requisição. Um turno de 6 chamadas de 20 mil sai 5,0 vezes mais caro que o real (US$ 0,0675 contra 0,0135).
+   Distorce o relatório e a projeção mensal. Calcular por chamada e somar.
+2. Preço de cache de leitura do Sonnet 5.5 mudou de 0,20 para 0,10. A página oficial da Anthropic mostra 0,20
+   (algumas fontes secundárias dizem 0,10). Os preços de cache do Haiku 5.5 foram derivados dos multiplicadores
+   (0,1 e 1,25) e não aparecem explícitos nas fontes que achei. Citar a linha exata da página ou marcar como derivado.
+3. `_obter_ip_cliente` usa a ponta ESQUERDA do `X-Forwarded-For`, controlada pelo cliente: um XFF forjado
+   ("9.9.9.9, <IP real>") devolve 9.9.9.9. Atrás do Docker o `peer` é o gateway (172.17.0.1), não 127.0.0.1, e o
+   `docker-compose.yml` não define `TRUSTED_PROXY_IPS` nem `FORWARDED_ALLOW_IPS`; então o limite por IP segue global.
+4. A trava de `ANTHROPIC_BASE_URL` testa se "api.anthropic.com" aparece como texto: `https://evil.example/api.anthropic.com`
+   passa. Comparar o hostname por `urlparse`.
+5. `deepseek-flash` e `claude-haiku-5-5-kie` têm preço 0,0 (ou o oficial); preencher com os preços reais, para a
+   projeção dos testes não sair zerada.
+
+**Passo 4 (teste real) ainda não executado.** O Antigravity afirma que a VM está "sem `ANTHROPIC_API_KEY`", mas o
+Marcos gravou a chave em `~/teste-bloco3/.env` em 15/12. Provavelmente ele leu o `.env` antigo. O script usa fixtures
+(não precisa do Excia, então o 401 do Excia não bloqueia). Rodar na VM com `ANTHROPIC_BASE_URL` vazio, sem copiar o
+`.env` de produção por cima do de teste. O Passo 5.2 (filtro de `Estoque`) é o único que exige o Excia real.
+
+### PROMPT — colar no Antigravity (Bloco 3.2.1 e teste real)
+
+```text
+Bloco 3.2 revisado (commits 901df99..e9dc44c): Passos 0 a 3 aprovados. Cinco ajustes pequenos e depois o teste real.
+Leia a seção 16 do roadmap. Um commit por ajuste, suíte verde, e testes sem MagicMock solto.
+
+AJUSTE 1 — custo por chamada (llm/persistencia_chat.py, llm/agente.py)
+calcular_custo aplica a faixa de 100 mil tokens do Haiku sobre a SOMA do turno; a faixa vale por requisição.
+Acumular o uso de cada chamada do turno e calcular o custo de cada uma antes de somar. Teste: 6 chamadas de
+20 mil de entrada e 500 de saída devem custar US$ 0,0135, não US$ 0,0675. Cobrir também uma chamada de 120 mil.
+
+AJUSTE 2 — preços de cache
+Sonnet 5.5: confirmar cache_read na página oficial de preços da Anthropic e anexar a linha exata, com a data.
+Se for 0,20, voltar para 0,20. Haiku 5.5: se a página não trouxer o preço de cache, deixar um comentário no
+yaml dizendo "derivado de 0,1x e 1,25x do preço de entrada, não confirmado".
+
+AJUSTE 3 — IP real atrás do nginx e do Docker (app.py, docker-compose.yml, README.md)
+1. _obter_ip_cliente: não usar a ponta esquerda do X-Forwarded-For. Usar o último IP adicionado pelo proxy
+   confiável, ou X-Real-IP definido pelo nginx como $remote_addr. Teste com XFF forjado ("9.9.9.9, 203.0.113.7")
+   devolvendo 203.0.113.7.
+2. Atrás do Docker o par é o gateway da rede (172.x), não 127.0.0.1: documentar no README e definir no
+   docker-compose.yml, via .env, TRUSTED_PROXY_IPS e FORWARDED_ALLOW_IPS com o IP do gateway, e o trecho do nginx
+   (proxy_set_header X-Real-IP $remote_addr). Não alterar o nginx da VM; só documentar.
+
+AJUSTE 4 — trava do ANTHROPIC_BASE_URL (llm/agente.py)
+Comparar o hostname com urlparse, exigindo api.anthropic.com. Teste: https://evil.example/api.anthropic.com
+deve ser bloqueado; https://api.anthropic.com e vazio, permitidos.
+
+AJUSTE 5 — preços dos modelos de teste
+deepseek-flash: US$ 0,15 entrada (sem cache, fora do pico) e 0,60 saída, cache 0,003, ler e anexar a fonte e a
+data. claude-haiku-5-5-kie: 0,06 entrada e 0,30 saída (página do KIE.AI), marcado como teste.
+
+TESTE REAL — rodar_cenarios_reais.py, NA VM, com a chave oficial
+1. A chave já está em ~/teste-bloco3/.env (o Marcos a gravou em 15/12). Releia esse arquivo, não o de produção,
+   sem imprimir valores: grep -c "^ANTHROPIC_API_KEY=" deve dar 1 e grep -c "^ANTHROPIC_BASE_URL=" deve dar 0.
+2. Envie o código novo (git archive, sem .env) para ~/teste-bloco3 SEM sobrescrever o .env de lá. Rode com
+   env -u ANTHROPIC_BASE_URL. Não use o seu ambiente local, que aponta para o KIE.AI.
+3. O script usa fixtures: não precisa do Excia. Rode os 20 cenários + o multi-turno em claude-haiku-5-5 e repita
+   só as falhas em claude-sonnet-5-5. Salve em tests/chat/resultados/<modelo>/ e traga de volta com scp.
+4. Antes de commitar os resultados, procure sk-ant, Bearer e o nome do cliente dos fixtures. Commite só
+   tests/chat/resultados em uma branch resultados-bloco3-2 e dê push dela.
+5. Passo 5.2 (opcional, só com o Excia real na VM): compare os filtros {"codigo": X, "tipo": "M"} e
+   {"item": X} do endpoint Estoque usando ExciaAPIClient do projeto, não requests solto, e informe quantos
+   registros cada um devolve. Se der 401, mostre o status e o cabeçalho usado, sem imprimir o token.
+6. Relatório: o que passou e falhou por cenário, tokens, custo por conversa (já com o ajuste 1) e projeção mensal,
+   latência, e qual modelo atende ao critério. Não escolha um modelo que não passou.
+```
