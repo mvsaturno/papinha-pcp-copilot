@@ -110,11 +110,13 @@ chat:
       precos:
         input: 0.10
         output: 0.50
+        # cache_read e cache_write derivados de 0,1x e 1,25x do preço de entrada, não confirmado
         cache_read: 0.01
         cache_write: 0.125
       precos_acima_limite:
         input: 0.50
         output: 2.50
+        # cache_read e cache_write derivados de 0,1x e 1,25x do preço de entrada, não confirmado
         cache_read: 0.05
         cache_write: 0.625
     - id: "claude-sonnet-5-5"
@@ -162,11 +164,13 @@ chat:
       precos:
         input: 0.10
         output: 0.50
+        # cache_read e cache_write derivados de 0,1x e 1,25x do preço de entrada, não confirmado
         cache_read: 0.01
         cache_write: 0.125
       precos_acima_limite:
         input: 0.50
         output: 2.50
+        # cache_read e cache_write derivados de 0,1x e 1,25x do preço de entrada, não confirmado
         cache_read: 0.05
         cache_write: 0.625
 
