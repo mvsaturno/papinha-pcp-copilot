@@ -121,6 +121,40 @@ def test_modelo_fora_da_lista_retorna_400(env_chat):
     assert "Modelo não permitido" in res.json()["erro"]
 
 
+def test_modelos_endpoint_e_modelo_nao_producao_recusado(env_chat, monkeypatch):
+    client, usuarios = env_chat
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "ds-test")
+    monkeypatch.setenv("KIE_API_KEY", "kie-test")
+
+    # Sem login -> 401
+    assert client.get("/chat/modelos").status_code == 401
+
+    # Com login -> só modelos producao: true
+    headers = _auth_headers(usuarios, "alexandre")
+    res_m = client.get("/chat/modelos", headers=headers)
+    assert res_m.status_code == 200
+    dados = res_m.json()
+    assert dados["modelo_padrao"] == "claude-haiku-5-5"
+    ids = [m["id"] for m in dados["modelos"]]
+    assert "claude-haiku-5-5" in ids
+    assert "deepseek-flash" not in ids
+    assert "claude-haiku-5-5-kie" not in ids
+
+    # Modelo producao: false recusado nas rotas /chat (400)
+    res_ds = client.post(
+        "/chat/mensagem",
+        json={"mensagem": "Oi", "modelo": "deepseek-flash"},
+        headers=headers,
+    )
+    assert res_ds.status_code == 400
+    res_kie = client.post(
+        "/chat/mensagem",
+        json={"mensagem": "Oi", "modelo": "claude-haiku-5-5-kie"},
+        headers=headers,
+    )
+    assert res_kie.status_code == 400
+
+
 def test_chat_fluxo_mensagem_e_stream_gera_session_id_no_servidor(env_chat):
     client, usuarios = env_chat
     headers = _auth_headers(usuarios, "alexandre")

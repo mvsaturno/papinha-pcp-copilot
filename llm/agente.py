@@ -66,8 +66,49 @@ TIMEOUT_TURNO_SEGUNDOS = 90.0
 MAX_HISTORICO_TURNOS = 40
 MAX_ITERATIONS_PADRAO = 10
 MSG_LIMITE_ITERACOES = "Atingi o limite de passos neste turno. Reformule ou divida o pedido."
+MSG_RECUSA_MODELO = "Não consegui processar este pedido. Reformule a pergunta."
 
 logger = logging.getLogger(__name__)
+
+
+def _tratar_pos_runner(
+    final_msg: Any,
+    texto_atual: str,
+    passos: int,
+    max_iterations: int,
+    session_id: str,
+    modelo_ativo: str,
+) -> Tuple[str, bool, bool]:
+    """
+    Trata stop_reason='refusal' (registrando categoria de stop_details sem expor detalhes internos)
+    e limite de iterações quando o turno termina sem texto final.
+    Retorna (texto_final, limite_iteracoes_atingido, recusa).
+    """
+    stop_reason = getattr(final_msg, "stop_reason", None)
+    if stop_reason == "refusal":
+        stop_details = getattr(final_msg, "stop_details", None)
+        if isinstance(stop_details, dict):
+            categoria = stop_details.get("category") or "desconhecida"
+        else:
+            categoria = getattr(stop_details, "category", None) or "desconhecida"
+        logger.warning(
+            "Recusa do modelo (stop_reason=refusal, categoria=%s, sessao=%s, modelo=%s)",
+            categoria,
+            session_id,
+            modelo_ativo,
+        )
+        return MSG_RECUSA_MODELO, False, True
+
+    if not texto_atual.strip() and (passos >= max_iterations or stop_reason == "tool_use"):
+        logger.warning(
+            "Limite de iterações (%s) atingido na sessão %s (modelo=%s)",
+            max_iterations,
+            session_id,
+            modelo_ativo,
+        )
+        return MSG_LIMITE_ITERACOES, True, False
+
+    return texto_atual, False, False
 
 
 def _carregar_config_chat() -> Tuple[int, float]:
@@ -368,18 +409,14 @@ def executar_turno_chat(
                 if getattr(block, "type", None) == "text":
                     texto_resposta += getattr(block, "text", "")
 
-        limite_iteracoes_atingido = False
-        if not texto_resposta.strip() and (
-            passos >= max_iterations or getattr(final_msg, "stop_reason", None) == "tool_use"
-        ):
-            limite_iteracoes_atingido = True
-            texto_resposta = MSG_LIMITE_ITERACOES
-            logger.warning(
-                "Limite de iterações (%s) atingido na sessão %s (modelo=%s)",
-                max_iterations,
-                session_id,
-                modelo_ativo,
-            )
+        texto_resposta, limite_iteracoes_atingido, recusa = _tratar_pos_runner(
+            final_msg=final_msg,
+            texto_atual=texto_resposta,
+            passos=passos,
+            max_iterations=max_iterations,
+            session_id=session_id,
+            modelo_ativo=modelo_ativo,
+        )
 
         tokens_in = tokens_acumulados["entrada"]
         tokens_out = tokens_acumulados["saida"]
@@ -438,6 +475,7 @@ def executar_turno_chat(
             "pedido_ativo": pedido_ativo,
             "modelo": modelo_ativo,
             "limite_iteracoes_atingido": limite_iteracoes_atingido,
+            "recusa": recusa,
         }
 
     except Exception as exc:
@@ -576,18 +614,16 @@ def transmitir_turno_chat(
             _somar_usage(tokens_acumulados, final_msg)
         latencia_ms = int((time.time() - t0) * 1000)
 
-        limite_iteracoes_atingido = False
-        if not texto_acumulado.strip() and (
-            passos >= max_iterations or getattr(final_msg, "stop_reason", None) == "tool_use"
-        ):
-            limite_iteracoes_atingido = True
-            texto_acumulado = MSG_LIMITE_ITERACOES
-            logger.warning(
-                "Limite de iterações (%s) atingido no stream da sessão %s (modelo=%s)",
-                max_iterations,
-                session_id,
-                modelo_ativo,
-            )
+        texto_antes = texto_acumulado
+        texto_acumulado, limite_iteracoes_atingido, recusa = _tratar_pos_runner(
+            final_msg=final_msg,
+            texto_atual=texto_acumulado,
+            passos=passos,
+            max_iterations=max_iterations,
+            session_id=session_id,
+            modelo_ativo=modelo_ativo,
+        )
+        if texto_acumulado != texto_antes and (limite_iteracoes_atingido or recusa):
             yield {"tipo": "delta", "texto": texto_acumulado}
 
         tokens_in = tokens_acumulados["entrada"]
@@ -644,6 +680,7 @@ def transmitir_turno_chat(
             "pedido_ativo": pedido_ativo,
             "modelo": modelo_ativo,
             "limite_iteracoes_atingido": limite_iteracoes_atingido,
+            "recusa": recusa,
         }
 
     except Exception as exc:

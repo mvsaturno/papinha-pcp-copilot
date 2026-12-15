@@ -378,3 +378,114 @@ def test_confirmar_lead_time_usa_usuario_sessao_e_valida_mensagem_origem(tmp_pat
         conn.close()
         assert row["confirmado_por"] == "marcos.pcp"
         assert row["mensagem_origem"] == "Corte de 4 a 6 dias"
+
+
+def test_recusa_stop_reason_refusal_com_httpx_mock_transport(tmp_path, caplog):
+    import logging
+    import httpx2 as httpx
+    import anthropic
+
+    db_test = tmp_path / "chat_refusal.db"
+    caplog.set_level(logging.WARNING)
+
+    def _sse_refusal() -> bytes:
+        eventos = [
+            'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_ref","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":50,"output_tokens":1}}}\n\n',
+            'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Internal refusal details"}}\n\n',
+            'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+            'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber"},"stop_sequence":null},"usage":{"output_tokens":10}}\n\n',
+            'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]
+        return "".join(eventos).encode("utf-8")
+
+    transport = httpx.MockTransport(
+        lambda req: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_sse_refusal())
+    )
+    client = anthropic.Anthropic(api_key="sk-ant-test", http_client=httpx.Client(transport=transport))
+
+    res = executar_turno_chat(
+        session_id="sessao-refusal",
+        mensagem_usuario="Teste de recusa",
+        usuario="alexandre",
+        modelo="claude-haiku-5-5",
+        db_path=db_test,
+        client=client,
+    )
+
+    assert res["sucesso"] is True
+    assert res["recusa"] is True
+    assert res["resposta"] == "Não consegui processar este pedido. Reformule a pergunta."
+    assert "Internal" not in res["resposta"]
+    assert "cyber" not in res["resposta"]
+    assert "stop_reason=refusal" in caplog.text
+
+
+def test_limite_iteracoes_com_httpx_mock_transport(tmp_path, monkeypatch, caplog):
+    import logging
+    import httpx2 as httpx
+    import anthropic
+    import llm.agente as agente_mod
+
+    db_test = tmp_path / "chat_max_iter.db"
+    caplog.set_level(logging.WARNING)
+    monkeypatch.setattr(agente_mod, "_carregar_config_chat", lambda: (2, 90.0))
+
+    def _sse_tool_use() -> bytes:
+        eventos = [
+            'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_tu","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":50,"output_tokens":1}}}\n\n',
+            'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"explicar_regra","input":{}}}\n\n',
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"nome\\": \\"buffer\\"}"}}\n\n',
+            'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+            'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":15}}\n\n',
+            'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]
+        return "".join(eventos).encode("utf-8")
+
+    transport = httpx.MockTransport(
+        lambda req: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_sse_tool_use())
+    )
+    client = anthropic.Anthropic(api_key="sk-ant-test", http_client=httpx.Client(transport=transport))
+
+    res = executar_turno_chat(
+        session_id="sessao-max-iter",
+        mensagem_usuario="Explique buffer",
+        usuario="alexandre",
+        modelo="claude-haiku-5-5",
+        db_path=db_test,
+        client=client,
+    )
+
+    assert res["sucesso"] is True
+    assert res["limite_iteracoes_atingido"] is True
+    assert res["resposta"] == "Atingi o limite de passos neste turno. Reformule ou divida o pedido."
+    assert "Limite de iterações" in caplog.text
+
+
+def test_base_url_chave_por_modelo_e_bloqueio_anthropic_base_url(monkeypatch):
+    from llm.agente import obter_cliente_para_modelo
+
+    # 1. ANTHROPIC_BASE_URL indevido bloqueia modelo oficial de produção
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-oficial")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://api.kie.ai/claude")
+    with pytest.raises(ValueError, match="ANTHROPIC_BASE_URL"):
+        obter_cliente_para_modelo("claude-haiku-5-5")
+
+    # 2. Sem ANTHROPIC_BASE_URL indevido, modelo oficial funciona
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    cli_haiku, cfg_haiku = obter_cliente_para_modelo("claude-haiku-5-5")
+    assert cli_haiku.api_key == "sk-ant-oficial"
+    assert cfg_haiku["producao"] is True
+
+    # 3. Modelos de teste respeitam base_url e key_prefix (KIE Bearer)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "ds-key-123")
+    cli_ds, cfg_ds = obter_cliente_para_modelo("deepseek-flash")
+    assert cli_ds.api_key == "ds-key-123"
+    assert str(cli_ds.base_url).startswith("https://api.deepseek.com/anthropic")
+    assert cfg_ds["producao"] is False
+
+    monkeypatch.setenv("KIE_API_KEY", "kie-key-456")
+    cli_kie, cfg_kie = obter_cliente_para_modelo("claude-haiku-5-5-kie")
+    assert cli_kie.api_key == "Bearer kie-key-456"
+    assert str(cli_kie.base_url).startswith("https://api.kie.ai/claude")
+    assert cfg_kie["producao"] is False
