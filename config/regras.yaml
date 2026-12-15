@@ -147,10 +147,11 @@ chat:
       base_url: "https://api.deepseek.com/anthropic"
       aceita_effort: false
       producao: false
+      # Preços off-peak (USD/1M tokens) — fonte: deepseek.com / api-docs.deepseek.com (consultado em 15/12/2026)
       precos:
-        input: 0.0
-        output: 0.0
-        cache_read: 0.0
+        input: 0.15
+        output: 0.60
+        cache_read: 0.003
         cache_write: 0.0
     - id: "claude-haiku-5-5-kie"
       api_model: "claude-haiku-5-5"
@@ -160,19 +161,12 @@ chat:
       base_url: "https://api.kie.ai/claude"
       aceita_effort: true
       producao: false
-      limite_prompt_tokens: 100000
+      # Preços de referência da página do KIE.AI (apenas para teste com fixtures)
       precos:
-        input: 0.10
-        output: 0.50
-        # cache_read e cache_write derivados de 0,1x e 1,25x do preço de entrada, não confirmado
-        cache_read: 0.01
-        cache_write: 0.125
-      precos_acima_limite:
-        input: 0.50
-        output: 2.50
-        # cache_read e cache_write derivados de 0,1x e 1,25x do preço de entrada, não confirmado
-        cache_read: 0.05
-        cache_write: 0.625
+        input: 0.06
+        output: 0.30
+        cache_read: 0.0
+        cache_write: 0.0
 
 ofs:
   emissao_padrao: "01/01/2025"
