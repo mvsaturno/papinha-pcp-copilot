@@ -465,17 +465,22 @@ def test_limite_iteracoes_com_httpx_mock_transport(tmp_path, monkeypatch, caplog
 def test_base_url_chave_por_modelo_e_bloqueio_anthropic_base_url(monkeypatch):
     from llm.agente import obter_cliente_para_modelo
 
-    # 1. ANTHROPIC_BASE_URL indevido bloqueia modelo oficial de produção
+    # 1. ANTHROPIC_BASE_URL indevido (incluindo bypass por path) bloqueia modelo oficial de produção
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-oficial")
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://api.kie.ai/claude")
-    with pytest.raises(ValueError, match="ANTHROPIC_BASE_URL"):
-        obter_cliente_para_modelo("claude-haiku-5-5")
+    for url_indevida in ("https://api.kie.ai/claude", "https://evil.example/api.anthropic.com"):
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", url_indevida)
+        with pytest.raises(ValueError, match="ANTHROPIC_BASE_URL"):
+            obter_cliente_para_modelo("claude-haiku-5-5")
 
-    # 2. Sem ANTHROPIC_BASE_URL indevido, modelo oficial funciona
-    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
-    cli_haiku, cfg_haiku = obter_cliente_para_modelo("claude-haiku-5-5")
-    assert cli_haiku.api_key == "sk-ant-oficial"
-    assert cfg_haiku["producao"] is True
+    # 2. ANTHROPIC_BASE_URL vazio ou exatamente https://api.anthropic.com é permitido
+    for url_valida in ("", "https://api.anthropic.com"):
+        if url_valida:
+            monkeypatch.setenv("ANTHROPIC_BASE_URL", url_valida)
+        else:
+            monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+        cli_haiku, cfg_haiku = obter_cliente_para_modelo("claude-haiku-5-5")
+        assert cli_haiku.api_key == "sk-ant-oficial"
+        assert cfg_haiku["producao"] is True
 
     # 3. Modelos de teste respeitam base_url e key_prefix (KIE Bearer)
     monkeypatch.setenv("DEEPSEEK_API_KEY", "ds-key-123")

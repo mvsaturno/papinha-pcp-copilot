@@ -21,6 +21,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Optional, Tuple, Union
+from urllib.parse import urlparse
 
 import dotenv
 import yaml
@@ -236,11 +237,13 @@ def obter_cliente_para_modelo(modelo_id: Optional[str] = None) -> Tuple[anthropi
     base_url = cfg_modelo.get("base_url")
     if cfg_modelo.get("producao", False) and not base_url:
         env_base = os.environ.get("ANTHROPIC_BASE_URL", "").strip()
-        if env_base and "api.anthropic.com" not in env_base.lower():
-            raise ValueError(
-                "ANTHROPIC_BASE_URL está definido no ambiente para fora de api.anthropic.com; "
-                "recuso iniciar modelo oficial de produção para evitar envio de dados a intermediário."
-            )
+        if env_base:
+            hostname = (urlparse(env_base).hostname or "").lower()
+            if hostname != "api.anthropic.com":
+                raise ValueError(
+                    "ANTHROPIC_BASE_URL está definido no ambiente para fora de api.anthropic.com; "
+                    "recuso iniciar modelo oficial de produção para evitar envio de dados a intermediário."
+                )
 
     env_key = str(cfg_modelo.get("env_key") or "ANTHROPIC_API_KEY").strip()
     raw_key = os.environ.get(env_key, "").strip()
