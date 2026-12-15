@@ -22,13 +22,14 @@ from fastapi import FastAPI, File, UploadFile, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from llm.agente import transmitir_turno_chat, executar_turno_chat, MODELO_PADRAO
+from llm.agente import transmitir_turno_chat, executar_turno_chat
 from llm.persistencia_chat import (
     obter_historico,
     limpar_historico,
     obter_relatorio_uso,
     obter_sessao,
     obter_ou_criar_sessao,
+    carregar_config_modelos,
 )
 
 # ── Imports internos ────────────────────────────────────────────────────────
@@ -502,11 +503,31 @@ async def api_admin_save_calendario(request: Request):
 
 
 # ── Rotas do Copiloto Conversacional (Chat com IA) ──────────────────────────
-MODELOS_PERMITIDOS = {"claude-opus-5-5", "claude-sonnet-5-5"}
 CHAT_STREAM_TTL_SEGUNDOS = 120.0
 _CHAT_STREAM_QUEUES: dict[str, dict] = {}
 _CHAT_SESSOES_ATIVAS: set[str] = set()
 _CHAT_LOCK = threading.Lock()
+
+
+@app.get("/chat/modelos")
+async def chat_listar_modelos(request: Request):
+    """Retorna os modelos de produção configurados em config/regras.yaml para a UI."""
+    user = obter_usuario_logado(request)
+    if not user:
+        return JSONResponse(
+            status_code=401,
+            content={"ok": False, "erro": "Sessão expirada ou não autenticada. Faça login novamente."},
+        )
+    modelo_padrao, modelos_prod = carregar_config_modelos(apenas_producao=True)
+    lista = [
+        {
+            "id": m_id,
+            "rotulo": m_cfg.get("rotulo", m_id),
+            "aceita_effort": bool(m_cfg.get("aceita_effort", True)),
+        }
+        for m_id, m_cfg in modelos_prod.items()
+    ]
+    return JSONResponse(content={"ok": True, "modelo_padrao": modelo_padrao, "modelos": lista})
 
 
 def _limpar_streams_expirados(agora: Optional[float] = None) -> int:
@@ -568,8 +589,9 @@ async def chat_enviar_mensagem(request: Request):
     if not mensagem:
         return JSONResponse(status_code=400, content={"ok": False, "erro": "Mensagem não informada."})
 
-    modelo = dados.get("modelo") or MODELO_PADRAO
-    if modelo not in MODELOS_PERMITIDOS:
+    modelo_padrao, modelos_prod = carregar_config_modelos(apenas_producao=True)
+    modelo = dados.get("modelo") or modelo_padrao
+    if modelo not in modelos_prod:
         return JSONResponse(status_code=400, content={"ok": False, "erro": f"Modelo não permitido: {modelo}"})
 
     session_id_req = str(dados.get("session_id") or "").strip()

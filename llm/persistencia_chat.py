@@ -7,30 +7,60 @@ Sobrevive ao reinício do processo, suporta histórico de 40 turnos por sessão 
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from datetime import datetime, date
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
+import yaml
 
 BASE_DIR = Path(__file__).parent.parent
 DATA_DIR = BASE_DIR / "data"
+REGRAS_PATH = BASE_DIR / "config" / "regras.yaml"
 DEFAULT_CHAT_DB_PATH = DATA_DIR / "chat.db"
 
-# Preços vigentes por milhão de tokens (USD)
-PRECOS_MODELOS = {
-    "claude-opus-5-5": {
-        "input": 4.0,
-        "output": 20.0,
-        "cache_read": 0.20,
-        "cache_write": 5.0,
-    },
-    "claude-sonnet-5-5": {
-        "input": 2.0,
-        "output": 10.0,
-        "cache_read": 0.20,
-        "cache_write": 2.50,
-    },
-}
+
+def carregar_config_modelos(
+    apenas_producao: bool = False,
+    regras_path: Optional[Path] = None,
+) -> Tuple[str, Dict[str, dict]]:
+    """
+    Carrega modelo_padrao e catálogo de modelos de config/regras.yaml (seção chat).
+    Modelos com producao=false só são registrados se a env_key correspondente existir no ambiente.
+    """
+    caminho = regras_path or REGRAS_PATH
+    if not caminho.exists():
+        raise FileNotFoundError(f"Arquivo de configuração de modelos não encontrado: {caminho}")
+    with open(caminho, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+
+    chat_cfg = cfg.get("chat", {})
+    modelo_padrao = str(chat_cfg.get("modelo_padrao") or "").strip()
+    modelos: Dict[str, dict] = {}
+
+    for item in chat_cfg.get("modelos", []):
+        m_id = str(item.get("id") or "").strip()
+        if not m_id:
+            continue
+        eh_prod = bool(item.get("producao", False))
+        if apenas_producao and not eh_prod:
+            continue
+        if not eh_prod:
+            env_key = str(item.get("env_key") or "").strip()
+            if not env_key or not os.environ.get(env_key, "").strip():
+                continue
+        modelos[m_id] = dict(item)
+
+    if not modelo_padrao and modelos:
+        modelo_padrao = next(iter(modelos))
+
+    return modelo_padrao, modelos
+
+
+def obter_modelo_padrao(regras_path: Optional[Path] = None) -> str:
+    """Retorna o ID do modelo padrão configurado em config/regras.yaml."""
+    modelo_padrao, _ = carregar_config_modelos(apenas_producao=True, regras_path=regras_path)
+    return modelo_padrao
 
 
 def calcular_custo(
@@ -39,19 +69,33 @@ def calcular_custo(
     tokens_saida: int,
     tokens_cache_leitura: int = 0,
     tokens_cache_criacao: int = 0,
+    regras_path: Optional[Path] = None,
 ) -> float:
-    """Calcula o custo estimado em dólares (USD) a partir dos tokens e do modelo."""
-    m_lower = modelo.lower()
-    if "opus" in m_lower:
-        precos = PRECOS_MODELOS["claude-opus-5-5"]
-    else:
-        precos = PRECOS_MODELOS["claude-sonnet-5-5"]
+    """Calcula o custo estimado em dólares (USD) a partir da configuração em regras.yaml."""
+    modelo_padrao, modelos = carregar_config_modelos(apenas_producao=False, regras_path=regras_path)
+    cfg_modelo = modelos.get(modelo)
+    if cfg_modelo is None:
+        # Fallback por api_model ou substring caso seja um modelo de teste sem env ou legado
+        with open(regras_path or REGRAS_PATH, encoding="utf-8") as f:
+            todos = (yaml.safe_load(f) or {}).get("chat", {}).get("modelos", [])
+        for item in todos:
+            if item.get("id") == modelo or item.get("api_model") == modelo:
+                cfg_modelo = item
+                break
+        if cfg_modelo is None:
+            cfg_modelo = modelos.get(modelo_padrao, {})
+
+    precos = dict(cfg_modelo.get("precos") or {"input": 0.0, "output": 0.0, "cache_read": 0.0, "cache_write": 0.0})
+    limite_prompt = cfg_modelo.get("limite_prompt_tokens")
+    total_prompt = int(tokens_entrada) + int(tokens_cache_leitura) + int(tokens_cache_criacao)
+    if limite_prompt and total_prompt > int(limite_prompt) and cfg_modelo.get("precos_acima_limite"):
+        precos = dict(cfg_modelo["precos_acima_limite"])
 
     custo = (
-        (tokens_entrada * precos["input"])
-        + (tokens_saida * precos["output"])
-        + (tokens_cache_leitura * precos["cache_read"])
-        + (tokens_cache_criacao * precos["cache_write"])
+        (tokens_entrada * precos.get("input", 0.0))
+        + (tokens_saida * precos.get("output", 0.0))
+        + (tokens_cache_leitura * precos.get("cache_read", 0.0))
+        + (tokens_cache_criacao * precos.get("cache_write", 0.0))
     ) / 1_000_000.0
     return round(custo, 6)
 

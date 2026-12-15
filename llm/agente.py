@@ -49,6 +49,8 @@ from llm.persistencia_chat import (
     obter_historico,
     registrar_uso,
     calcular_custo,
+    carregar_config_modelos,
+    obter_modelo_padrao,
     DEFAULT_CHAT_DB_PATH,
 )
 
@@ -58,10 +60,6 @@ dotenv.load_dotenv()
 BASE_DIR = Path(__file__).parent.parent
 PROMPT_SISTEMA_PATH = Path(__file__).parent / "prompt_sistema.md"
 REGRAS_PATH = BASE_DIR / "config" / "regras.yaml"
-
-MODELO_OPUS = "claude-opus-5-5"
-MODELO_SONNET = "claude-sonnet-5-5"
-MODELO_PADRAO = MODELO_OPUS
 
 MAX_TOKENS_STREAMING = 64000
 TIMEOUT_TURNO_SEGUNDOS = 90.0
@@ -173,15 +171,48 @@ def criar_ferramentas_instrumentadas(lista_chamadas: list) -> list:
     ]
 
 
-def obter_cliente_anthropic() -> anthropic.Anthropic:
-    """Instancia o cliente padrão da Anthropic usando ANTHROPIC_API_KEY do ambiente."""
-    api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    if not api_key:
+def obter_cliente_para_modelo(modelo_id: Optional[str] = None) -> Tuple[anthropic.Anthropic, dict]:
+    """
+    Instancia o cliente Anthropic para o modelo configurado em config/regras.yaml,
+    respeitando env_key, base_url e bloqueando ANTHROPIC_BASE_URL indevido em produção.
+    """
+    modelo_padrao, modelos = carregar_config_modelos(apenas_producao=False)
+    m_id = modelo_id or modelo_padrao
+    cfg_modelo = modelos.get(m_id)
+    if not cfg_modelo:
+        raise ValueError(f"Modelo não permitido ou não configurado: {m_id}")
+
+    base_url = cfg_modelo.get("base_url")
+    if cfg_modelo.get("producao", False) and not base_url:
+        env_base = os.environ.get("ANTHROPIC_BASE_URL", "").strip()
+        if env_base and "api.anthropic.com" not in env_base.lower():
+            raise ValueError(
+                "ANTHROPIC_BASE_URL está definido no ambiente para fora de api.anthropic.com; "
+                "recuso iniciar modelo oficial de produção para evitar envio de dados a intermediário."
+            )
+
+    env_key = str(cfg_modelo.get("env_key") or "ANTHROPIC_API_KEY").strip()
+    raw_key = os.environ.get(env_key, "").strip()
+    if not raw_key:
         raise ValueError(
-            "Chave ANTHROPIC_API_KEY não configurada no ambiente. "
+            f"Chave {env_key} não configurada no ambiente. "
             "Por favor, configure sua chave no arquivo .env para utilizar o Copiloto."
         )
-    return anthropic.Anthropic(api_key=api_key)
+
+    prefix = str(cfg_modelo.get("key_prefix") or "")
+    api_key = f"{prefix}{raw_key}" if (prefix and not raw_key.startswith(prefix)) else raw_key
+
+    kwargs: Dict[str, Any] = {"api_key": api_key}
+    if base_url:
+        kwargs["base_url"] = str(base_url).strip()
+
+    return anthropic.Anthropic(**kwargs), cfg_modelo
+
+
+def obter_cliente_anthropic() -> anthropic.Anthropic:
+    """Instancia o cliente padrão da Anthropic para o modelo padrão configurado."""
+    client, _ = obter_cliente_para_modelo()
+    return client
 
 
 def _preparar_mensagens_sessao(
@@ -235,12 +266,16 @@ def executar_turno_chat(
     timeout: float = TIMEOUT_TURNO_SEGUNDOS,
     db_path: Optional[Union[Path, str]] = None,
     client: Optional[anthropic.Anthropic] = None,
+    effort: str = "medium",
 ) -> dict:
     """
     Executa um turno completo de conversa com o Copiloto de forma síncrona.
     Salva pergunta e resposta no histórico SQLite em data/chat.db e registra métricas de uso.
     """
-    modelo_ativo = modelo or MODELO_PADRAO
+    modelo_padrao, modelos_cfg = carregar_config_modelos(apenas_producao=False)
+    modelo_ativo = modelo or modelo_padrao
+    cfg_modelo = modelos_cfg.get(modelo_ativo, {})
+    api_model = str(cfg_modelo.get("api_model") or modelo_ativo)
     t0 = time.time()
     chamadas_ferramentas: list = []
 
@@ -262,7 +297,9 @@ def executar_turno_chat(
 
     if client is None:
         try:
-            client = obter_cliente_anthropic()
+            client, cfg_modelo_cli = obter_cliente_para_modelo(modelo_ativo)
+            api_model = str(cfg_modelo_cli.get("api_model") or modelo_ativo)
+            cfg_modelo = cfg_modelo_cli
         except Exception as e:
             msg_erro = str(e)
             salvar_mensagem(session_id, "assistant", msg_erro, db_path=db_path)
@@ -279,24 +316,27 @@ def executar_turno_chat(
     token_ctx = definir_contexto_turno_chat(usuario=usuario, mensagem_usuario=mensagem_usuario)
     try:
         # Inicia o tool_runner oficial da Anthropic com streaming, max_iterations e prompt caching
-        runner = client.beta.messages.tool_runner(
-            model=modelo_ativo,
-            max_tokens=MAX_TOKENS_STREAMING,
-            max_iterations=max_iterations,
-            system=[
+        runner_kwargs: Dict[str, Any] = {
+            "model": api_model,
+            "max_tokens": MAX_TOKENS_STREAMING,
+            "max_iterations": max_iterations,
+            "system": [
                 {
                     "type": "text",
                     "text": system_prompt,
                     "cache_control": {"type": "ephemeral"},
                 }
             ],
-            messages=mensagens,
-            tools=tools,
-            thinking={"type": "adaptive"},
-            output_config={"effort": "medium"},
-            stream=True,
-            timeout=timeout_efetivo,
-        )
+            "messages": mensagens,
+            "tools": tools,
+            "thinking": {"type": "adaptive"},
+            "stream": True,
+            "timeout": timeout_efetivo,
+        }
+        if cfg_modelo.get("aceita_effort", True):
+            runner_kwargs["output_config"] = {"effort": effort}
+
+        runner = client.beta.messages.tool_runner(**runner_kwargs)
 
         tokens_acumulados = {"entrada": 0, "saida": 0, "cache_leitura": 0, "cache_criacao": 0}
         final_msg = None
@@ -431,6 +471,7 @@ def transmitir_turno_chat(
     timeout: float = TIMEOUT_TURNO_SEGUNDOS,
     db_path: Optional[Union[Path, str]] = None,
     client: Optional[anthropic.Anthropic] = None,
+    effort: str = "medium",
 ) -> Generator[Dict[str, Any], None, None]:
     """
     Gerador em streaming (SSE) para emissão de eventos em tempo real para a interface:
@@ -439,7 +480,10 @@ def transmitir_turno_chat(
     - fim: fechamento do turno com estatísticas de custo, tokens e fontes
     - erro: notificação amigável de falha
     """
-    modelo_ativo = modelo or MODELO_PADRAO
+    modelo_padrao, modelos_cfg = carregar_config_modelos(apenas_producao=False)
+    modelo_ativo = modelo or modelo_padrao
+    cfg_modelo = modelos_cfg.get(modelo_ativo, {})
+    api_model = str(cfg_modelo.get("api_model") or modelo_ativo)
     t0 = time.time()
     chamadas_ferramentas: list = []
 
@@ -455,31 +499,36 @@ def transmitir_turno_chat(
 
     if client is None:
         try:
-            client = obter_cliente_anthropic()
+            client, cfg_modelo_cli = obter_cliente_para_modelo(modelo_ativo)
+            api_model = str(cfg_modelo_cli.get("api_model") or modelo_ativo)
+            cfg_modelo = cfg_modelo_cli
         except Exception as e:
             yield {"tipo": "erro", "erro": str(e)}
             return
 
     token_ctx = definir_contexto_turno_chat(usuario=usuario, mensagem_usuario=mensagem_usuario)
     try:
-        runner = client.beta.messages.tool_runner(
-            model=modelo_ativo,
-            max_tokens=MAX_TOKENS_STREAMING,
-            max_iterations=max_iterations,
-            system=[
+        runner_kwargs: Dict[str, Any] = {
+            "model": api_model,
+            "max_tokens": MAX_TOKENS_STREAMING,
+            "max_iterations": max_iterations,
+            "system": [
                 {
                     "type": "text",
                     "text": system_prompt,
                     "cache_control": {"type": "ephemeral"},
                 }
             ],
-            messages=mensagens,
-            tools=tools,
-            thinking={"type": "adaptive"},
-            output_config={"effort": "medium"},
-            stream=True,
-            timeout=timeout_efetivo,
-        )
+            "messages": mensagens,
+            "tools": tools,
+            "thinking": {"type": "adaptive"},
+            "stream": True,
+            "timeout": timeout_efetivo,
+        }
+        if cfg_modelo.get("aceita_effort", True):
+            runner_kwargs["output_config"] = {"effort": effort}
+
+        runner = client.beta.messages.tool_runner(**runner_kwargs)
 
         ferramentas_emitidas_idx = 0
         texto_acumulado = ""

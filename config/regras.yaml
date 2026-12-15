@@ -97,6 +97,78 @@ insumo_fase_consumo:
 chat:
   max_iterations: 10
   timeout_turno_segundos: 90
+  modelo_padrao: "claude-haiku-5-5"
+  # Preços oficiais Anthropic (USD por 1M tokens) — fonte: docs.anthropic.com / claude.com (consultado em 15/12/2026)
+  modelos:
+    - id: "claude-haiku-5-5"
+      rotulo: "Claude Haiku 5.5 (Padrão)"
+      env_key: "ANTHROPIC_API_KEY"
+      base_url: null
+      aceita_effort: true
+      producao: true
+      limite_prompt_tokens: 100000
+      precos:
+        input: 0.10
+        output: 0.50
+        cache_read: 0.01
+        cache_write: 0.125
+      precos_acima_limite:
+        input: 0.50
+        output: 2.50
+        cache_read: 0.05
+        cache_write: 0.625
+    - id: "claude-sonnet-5-5"
+      rotulo: "Claude Sonnet 5.5 (Escalonamento)"
+      env_key: "ANTHROPIC_API_KEY"
+      base_url: null
+      aceita_effort: true
+      producao: true
+      precos:
+        input: 2.00
+        output: 10.00
+        cache_read: 0.10
+        cache_write: 2.50
+    - id: "claude-opus-5-5"
+      rotulo: "Claude Opus 5.5 (Avançado)"
+      env_key: "ANTHROPIC_API_KEY"
+      base_url: null
+      aceita_effort: true
+      producao: true
+      precos:
+        input: 4.00
+        output: 20.00
+        cache_read: 0.20
+        cache_write: 5.00
+    - id: "deepseek-flash"
+      rotulo: "DeepSeek Flash (Teste)"
+      env_key: "DEEPSEEK_API_KEY"
+      base_url: "https://api.deepseek.com/anthropic"
+      aceita_effort: false
+      producao: false
+      precos:
+        input: 0.0
+        output: 0.0
+        cache_read: 0.0
+        cache_write: 0.0
+    - id: "claude-haiku-5-5-kie"
+      api_model: "claude-haiku-5-5"
+      rotulo: "Claude Haiku 5.5 KIE.AI (Teste)"
+      env_key: "KIE_API_KEY"
+      key_prefix: "Bearer "
+      base_url: "https://api.kie.ai/claude"
+      aceita_effort: true
+      producao: false
+      limite_prompt_tokens: 100000
+      precos:
+        input: 0.10
+        output: 0.50
+        cache_read: 0.01
+        cache_write: 0.125
+      precos_acima_limite:
+        input: 0.50
+        output: 2.50
+        cache_read: 0.05
+        cache_write: 0.625
 
 ofs:
   emissao_padrao: "01/01/2025"

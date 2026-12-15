@@ -503,8 +503,6 @@
     </a>
     <div class="header-controls">
       <select id="select-modelo" class="select-modelo" title="Modelo de Linguagem">
-        <option value="claude-opus-5-5" selected>Claude Opus 5.5 (Recomendado)</option>
-        <option value="claude-sonnet-5-5">Claude Sonnet 5.5 (Econômico)</option>
       </select>
       <button onclick="limparConversa()" class="btn-nav" title="Limpar Histórico">🗑️ Limpar</button>
       <a href="/" class="btn-nav">⚡ Análise Direta</a>
@@ -570,8 +568,23 @@
 
     let estaProcessando = false;
 
-    // Carrega histórico existente ao abrir a tela
+    // Carrega modelos permitidos e histórico existente ao abrir a tela
     window.addEventListener('DOMContentLoaded', async () => {
+      try {
+        const respModelos = await fetch('/chat/modelos');
+        if (respModelos.ok) {
+          const dadosModelos = await respModelos.json();
+          const select = document.getElementById('select-modelo');
+          if (dadosModelos.ok && Array.isArray(dadosModelos.modelos)) {
+            select.innerHTML = dadosModelos.modelos.map(m => {
+              const sel = m.id === dadosModelos.modelo_padrao ? ' selected' : '';
+              return `<option value="${esc(m.id)}"${sel}>${esc(m.rotulo || m.id)}</option>`;
+            }).join('');
+          }
+        }
+      } catch (err) {
+        console.warn('Não foi possível carregar lista de modelos:', err);
+      }
       if (!SESSION_ID) return;
       try {
         const resp = await fetch(`/chat/historico?session_id=${encodeURIComponent(SESSION_ID)}`);

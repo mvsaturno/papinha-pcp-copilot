@@ -21,8 +21,6 @@ from llm.agente import (
     obter_cliente_anthropic,
     executar_turno_chat,
     transmitir_turno_chat,
-    MODELO_OPUS,
-    MODELO_SONNET,
 )
 from llm.persistencia_chat import (
     inicializar_db_chat,
@@ -72,12 +70,14 @@ def test_criar_ferramentas_instrumentadas():
 
 def test_obter_cliente_anthropic_sem_chave(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
     with pytest.raises(ValueError, match="ANTHROPIC_API_KEY não configurada"):
         obter_cliente_anthropic()
 
 
 def test_obter_cliente_anthropic_com_chave(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-key-12345")
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
     client = obter_cliente_anthropic()
     assert client is not None
     assert client.api_key == "sk-ant-test-key-12345"
@@ -92,10 +92,9 @@ def test_calcular_custo():
         tokens_cache_leitura=2000,
         tokens_cache_criacao=1000,
     )
-    # (1000*4 + 500*20 + 2000*0.20 + 1000*5) / 1_000_000 = (4000 + 10000 + 400 + 5000) / 1e6 = 0.0194
     assert custo_opus == pytest.approx(0.0194, rel=1e-3)
 
-    # claude-sonnet-5-5: $2 / $10
+    # claude-sonnet-5-5: $2 / $10 / $0.10 cache read / $2.50 cache write por 1M
     custo_sonnet = calcular_custo(
         modelo="claude-sonnet-5-5",
         tokens_entrada=1000,
@@ -103,8 +102,28 @@ def test_calcular_custo():
         tokens_cache_leitura=2000,
         tokens_cache_criacao=1000,
     )
-    # (1000*2 + 500*10 + 2000*0.2 + 1000*2.5) / 1e6 = (2000 + 5000 + 400 + 2500) / 1e6 = 9900 / 1e6 = 0.0099
-    assert custo_sonnet == pytest.approx(0.0099, rel=1e-3)
+    # (1000*2 + 500*10 + 2000*0.1 + 1000*2.5) / 1e6 = 9700 / 1e6 = 0.0097
+    assert custo_sonnet == pytest.approx(0.0097, rel=1e-3)
+
+    # claude-haiku-5-5 <= 100k: $0.10 / $0.50 / $0.01 cache read / $0.125 cache write
+    custo_haiku_baixo = calcular_custo(
+        modelo="claude-haiku-5-5",
+        tokens_entrada=1000,
+        tokens_saida=500,
+        tokens_cache_leitura=2000,
+        tokens_cache_criacao=1000,
+    )
+    assert custo_haiku_baixo == pytest.approx(0.000495, rel=1e-4)
+
+    # claude-haiku-5-5 > 100k: $0.50 / $2.50 / $0.05 cache read / $0.625 cache write
+    custo_haiku_alto = calcular_custo(
+        modelo="claude-haiku-5-5",
+        tokens_entrada=120_000,
+        tokens_saida=1000,
+        tokens_cache_leitura=0,
+        tokens_cache_criacao=0,
+    )
+    assert custo_haiku_alto == pytest.approx(0.0625, rel=1e-4)
 
 
 def test_executar_turno_chat_com_mock(tmp_path):
@@ -135,7 +154,7 @@ def test_executar_turno_chat_com_mock(tmp_path):
         session_id="sessao-1",
         mensagem_usuario="Analise o pedido 107487",
         usuario="alexandre",
-        modelo=MODELO_OPUS,
+        modelo="claude-opus-5-5",
         db_path=db_test,
         client=mock_client,
     )
@@ -305,7 +324,7 @@ def test_soma_uso_todos_passos_com_httpx_mock_transport(tmp_path):
         session_id="sessao-http-2step",
         mensagem_usuario="Qual é a regra do buffer?",
         usuario="alexandre",
-        modelo=MODELO_OPUS,
+        modelo="claude-opus-5-5",
         db_path=db_test,
         client=client,
     )
@@ -318,7 +337,7 @@ def test_soma_uso_todos_passos_com_httpx_mock_transport(tmp_path):
     assert res["tokens"]["saida"] == 75
     assert res["tokens"]["cache_leitura"] == 170
     assert res["tokens"]["cache_criacao"] == 50
-    custo_esperado = calcular_custo(MODELO_OPUS, 300, 75, 170, 50)
+    custo_esperado = calcular_custo("claude-opus-5-5", 300, 75, 170, 50)
     assert res["custo_estimado"] == pytest.approx(custo_esperado, rel=1e-6)
 
 
