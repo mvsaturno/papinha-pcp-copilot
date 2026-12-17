@@ -1245,3 +1245,77 @@ PASSO 5 — Levantamento, sem código
 Ler a documentação do KIE.AI e informar, para Gemini 3.8 Flash, DeepSeek V4.1 Flash e GPT-6.x: o formato da API
 (OpenAI ou nativo), a URL e se a documentação confirma chamada de ferramentas e streaming nesse formato. Só relatar.
 ```
+
+---
+
+## 18. Decisão revisada — 17/12/2026: KIE.AI com dados reais e entrada em produção
+
+**Decidido (Marcos, 17/12):** usar o KIE.AI como provedor do Copiloto com **dados reais** da Papinha Baby, e levar o chat
+a funcionar de verdade. Esta seção **substitui** as restrições de "somente dados fictícios" da seção 17 e o Passo 3 do
+prompt do Bloco 3.3. Registro de risco aceito: o KIE.AI ainda não respondeu por escrito sobre retenção, treino e
+subprocessadores (e-mail de 15/12), e a política e os termos dele não tratam do conteúdo enviado pela API. A troca para a
+Anthropic oficial segue sendo só configuração (endereço, chave e modelo), sem mudar código.
+
+**Mitigações que já estão no código e continuam:** o nome do cliente e o pedido do cliente não vão ao modelo; somente
+leitura no Excia; login em todas as rotas; modelos por configuração.
+
+**O que impede o dado real agora não é regra do projeto:** o token do Excia retorna 401 em todos os endpoints dentro do
+container de produção (diagnóstico de 15/12) e o Leomar ainda não respondeu. Sem token válido não há dado real, nem na
+produção. O fixture do script de cenários é um pedido de uma linha feito à mão; dados reais existem no repositório só
+em PDF (fluxo antigo de upload).
+
+### PROMPT — colar no Antigravity (Bloco 3.3 revisado, KIE.AI com dados reais)
+
+```text
+Bloco 3.3 revisado: Copiloto com KIE.AI e dados reais. Leia as seções 16, 17 e 18 do roadmap (a 18 substitui as
+restrições de dados fictícios da 17). Um commit por passo, suíte verde, testes sem MagicMock solto.
+
+PASSO 1 — Modelos KIE.AI de uso real (config/regras.yaml)
+1. Com a chave, listar os IDs em GET https://api.kie.ai/anthropic/v1/models e cadastrar claude-haiku-5-5-kie e
+   claude-sonnet-5-5-kie com producao: true, env_key KIE_API_KEY, key_prefix "Bearer " e base_url
+   https://api.kie.ai/claude. Preços da página de cada modelo (anexar fonte e data): Haiku US$ 0,06 entrada e 0,30
+   saída por milhão; Sonnet 0,80 e 4,00; cache: 0 com comentário "não informado" se a página não trouxer.
+   modelo_padrao: claude-haiku-5-5-kie.
+2. /chat/modelos e as rotas só aceitam e mostram modelos de produção cuja chave existe no ambiente (o Haiku oficial
+   da Anthropic só aparece se ANTHROPIC_API_KEY existir). Trocar de provedor continua sendo só configuração.
+3. Flags por modelo, para o caso de o KIE rejeitar um parâmetro: envia_thinking e aceita_effort. Mudar só os
+   modelos do KIE; os oficiais não mudam de comportamento.
+
+PASSO 2 — Teste de fumaça
+Três chamadas ao claude-haiku-5-5-kie: texto simples; uma com ferramenta (explicar_regra) em streaming; um turno
+completo com o tool_runner. Reportar o que o KIE aceitou ou rejeitou (thinking, effort, tools, stream, cache_control),
+os campos de usage devolvidos e qualquer erro. Se rejeitar algo, desligar pela flag do modelo e registrar.
+
+PASSO 3 — Runner com dados reais e gravação de fixtures (tests/chat/rodar_cenarios_reais.py)
+1. Dois modos: --fixtures (o atual, sem Excia) e --excia-real (ExciaAPIClient do projeto). Em --excia-real, se o
+   Excia devolver 401, parar com mensagem clara e sem imprimir token nem URL com parâmetros.
+2. --gravar-fixtures: guarda as respostas reais usadas (pedido, fluxo, MRP, capacidade) em tests/fixtures/api_real/,
+   removendo antes nomes de cliente, pessoas e tokens, e adicionar essa pasta ao .gitignore. Não commitar dados
+   reais sem o Marcos pedir. Um modo --replay lê essa pasta para testes offline com dados reais.
+3. Manter a minimização: nome e pedido do cliente nunca vão ao modelo.
+
+PASSO 4 — Execução (na VM, ~/teste-bloco3, com env -u ANTHROPIC_BASE_URL)
+1. O Marcos grava KIE_API_KEY (sem "Bearer ") em ~/teste-bloco3/.env. Conferir sem imprimir:
+   grep -c "^KIE_API_KEY=" deve dar 1. Enviar o código novo sem sobrescrever o .env de lá.
+2. AGORA (Excia fora do ar): rodar --fixtures com os 20 cenários + multi-turno em claude-haiku-5-5-kie; repetir só as
+   falhas em claude-sonnet-5-5-kie.
+3. ASSIM QUE O TOKEN DO EXCIA VOLTAR (o Marcos avisa): rodar --excia-real --gravar-fixtures no pedido 107487 (e em
+   outros números que o Marcos indicar), numa conversa completa: pedir a análise, responder faixas, confirmar,
+   ver a janela. Atenção especial: o fluxo real tem muitas etapas (cerca de 28); avaliar se perguntar tudo é viável
+   e propor agrupar as perguntas ou aceitar uma tabela de respostas de uma vez.
+4. Salvar em tests/chat/resultados/<modelo>/, procurar sk-ant, Bearer e a chave do KIE antes de commitar e
+   commitar só os resultados numa branch resultados-bloco3-3. Sem dados reais de pedido nos arquivos commitados.
+5. Relatório: por cenário, perguntou antes de montar, confirmou antes de recalcular, respeitou a faixa, recusou o
+   fora de escopo, não vazou cliente, números ancorados. Tokens, custo pela tabela do KIE e créditos realmente
+   gastos (saldo do painel antes e depois), latência, erros 5xx e timeouts. Dizer qual modelo atende ao critério.
+
+PASSO 5 — Entrada em produção (SÓ depois do Passo 4 aprovado pelo Marcos e do token do Excia funcionando)
+Preparar, sem executar, o roteiro para a VM: atualizar o código da pasta de produção, acrescentar KIE_API_KEY,
+TRUSTED_PROXY_IPS e FORWARDED_ALLOW_IPS ao .env de produção, docker compose up -d --build, conferir login, /chat,
+/chat/modelos e uma análise real, e o plano de volta para a versão anterior. Não alterar o nginx. Parar e pedir a
+confirmação do Marcos antes de rodar qualquer comando na pasta de produção.
+
+PASSO 6 — Levantamento, sem código
+Ler a documentação do KIE.AI e informar, para Gemini 3.8 Flash, DeepSeek V4.1 Flash e GPT-6.x: formato da API
+(OpenAI ou nativo), URL e se a documentação confirma chamada de ferramentas e streaming nesse formato.
+```
