@@ -1185,3 +1185,63 @@ TESTE REAL — rodar_cenarios_reais.py, NA VM, com a chave oficial
 6. Relatório: o que passou e falhou por cenário, tokens, custo por conversa (já com o ajuste 1) e projeção mensal,
    latência, e qual modelo atende ao critério. Não escolha um modelo que não passou.
 ```
+
+---
+
+## 17. Teste real via KIE.AI com dados fictícios — 17/12/2026
+
+**Contexto:** o teste real do Bloco 3.2 parou em 15/12 por falta de saldo na conta da Anthropic (`400 credit balance too
+low`). O Marcos prefere não colocar saldo agora. Todos os fornecedores pesquisados (Anthropic, Gemini, DeepSeek, KIE.AI)
+são pré-pagos; o Gemini também (contas novas começam em pré-pago e param com erro 402 sem saldo). Há indício de que os
+planos Max, Ultra e Team incluem crédito mensal de API, ainda não confirmado para o plano do Marcos.
+
+**Decidido (Marcos, 17/12):** rodar o teste de qualidade com os créditos que a Papinha Baby já tem no KIE.AI, **só com
+dados fictícios (fixtures)**, pelo endpoint compatível com a Anthropic. Isso dá o sinal de qualidade do Haiku 5.5 e do
+Sonnet 5.5 sem gastar mais. A decisão do provedor de PRODUÇÃO fica aberta: depende da resposta escrita do KIE.AI
+(e-mail de 15/12, sem retorno) e da leitura dos termos de dados de cada candidato. Nenhum dado real do Excia vai ao KIE.AI.
+
+**Pendente à parte:** o token do Excia retorna 401 em todos os endpoints dentro do container de produção (diagnóstico de
+15/12); o Leomar (TI da Papinha Baby) ainda não respondeu. Com a produção sem Excia, a análise de pedidos falha.
+
+### PROMPT — colar no Antigravity (Bloco 3.3, teste via KIE.AI)
+
+```text
+Bloco 3.3: teste real do Copiloto pelo KIE.AI, SOMENTE com dados fictícios. Leia a seção 17 do roadmap e a 16.
+Um commit por passo, suíte verde, testes sem MagicMock solto. Nenhum dado real do Excia pode ir ao KIE.AI.
+
+PASSO 1 — Modelos de teste no KIE.AI (config/regras.yaml)
+1. Com a chave, listar os IDs disponíveis em GET https://api.kie.ai/anthropic/v1/models e cadastrar, com
+   producao: false, env_key KIE_API_KEY, key_prefix "Bearer " e base_url https://api.kie.ai/claude: o
+   claude-haiku-5-5-kie (já existe, conferir o api_model) e o claude-sonnet-5-5-kie (novo).
+2. Preços (página do modelo no KIE.AI, anexar a fonte e a data): Haiku US$ 0,06 entrada e 0,30 saída por milhão;
+   Sonnet US$ 0,80 e 4,00. Se a página não informar preço de cache, deixar 0 com comentário "não informado".
+   1 crédito do KIE.AI vale cerca de US$ 0,005.
+3. Flags por modelo para o caso de o KIE rejeitar um parâmetro: envia_thinking e aceita_effort. Mudar só os modelos
+   de teste, sem alterar o comportamento dos modelos oficiais.
+
+PASSO 2 — Teste de fumaça, antes dos 20 cenários
+Três chamadas ao claude-haiku-5-5-kie: texto simples; uma com ferramenta (explicar_regra) em streaming; e um turno
+completo com o tool_runner. Reportar o que o KIE aceitou ou rejeitou (thinking adaptativo, output_config.effort,
+tools, stream, cache_control), os campos de uso devolvidos (usage) e qualquer mensagem de erro. Se rejeitar algo,
+desligar pela flag do modelo e registrar.
+
+PASSO 3 — Trava de dados fictícios (tests/chat/rodar_cenarios_reais.py)
+Para modelos com producao: false, o script só roda com fixtures: recusar se os adaptadores do Excia não estiverem
+simulados e ignorar EXCIA_* do ambiente. Teste automatizado: com um modelo de teste, nenhuma chamada ao Excia real
+é feita, e nenhuma resposta nem arquivo de resultado contém dados do Excia real.
+
+PASSO 4 — Execução (na VM, em ~/teste-bloco3, com env -u ANTHROPIC_BASE_URL)
+1. O Marcos grava KIE_API_KEY (sem o prefixo "Bearer ") em ~/teste-bloco3/.env. Conferir sem imprimir valores:
+   grep -c "^KIE_API_KEY=" deve dar 1. Enviar o código novo sem sobrescrever o .env de lá.
+2. Rodar os 20 cenários + o multi-turno em claude-haiku-5-5-kie; repetir só as falhas em claude-sonnet-5-5-kie.
+3. Salvar em tests/chat/resultados/<modelo>/. Antes de commitar, procurar sk-ant, Bearer e a chave do KIE nos
+   arquivos. Commitar só os resultados, em uma branch resultados-bloco3-3, e dar push dela.
+4. Relatório: por cenário, perguntou antes de montar; confirmou antes de recalcular; respeitou a faixa; recusou o fora
+   de escopo; não vazou nome de cliente; números ancorados nas ferramentas. Tokens, custo pela tabela do KIE e os
+   créditos realmente gastos (saldo do painel do KIE.AI antes e depois), latência, erros 5xx e timeouts.
+   Dizer qual modelo atende ao critério. Não escolher um que não passou.
+
+PASSO 5 — Levantamento, sem código
+Ler a documentação do KIE.AI e informar, para Gemini 3.8 Flash, DeepSeek V4.1 Flash e GPT-6.x: o formato da API
+(OpenAI ou nativo), a URL e se a documentação confirma chamada de ferramentas e streaming nesse formato. Só relatar.
+```
